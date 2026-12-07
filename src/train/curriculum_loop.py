@@ -58,7 +58,7 @@ import mummymaze_rust
 import numpy as np
 import optax
 
-from src.train.augment import augment_dataset
+from src.train.augment import augment_dataset, dihedral_variants
 from src.train.dataset import BCDataset
 from src.train.ga import (
   Individual,
@@ -66,6 +66,7 @@ from src.train.ga import (
   compute_policy_win_probs_batched,
   run_multi_ga,
 )
+from src.train.lambda_weights import LevelLambdas
 from src.train.reporter import MetricsReporter
 from src.train.session import setup_training
 from src.train.stopping import stop_after
@@ -99,6 +100,7 @@ def curriculum_loop(
   holdout_frac: float = 0.25,
   real_replay_ratio: float = 1.0,
   dihedral_augment: bool = True,
+  state_weighting: str = "uniform",
   batch_size: int = 1024,
   lr: float = 3e-4,
   weight_decay: float = 0.01,
@@ -131,6 +133,18 @@ def curriculum_loop(
       training state. 0 trains on GA levels alone.
     dihedral_augment  Train on each GA level's rotations and mirrors too.
 
+  `state_weighting` sets how much each GA training state counts in the BC
+  loss. "uniform" counts every state the same. "lambda" weights each by its
+  λ under the current policy (`src/train/lambda_weights.py`): the expected
+  number of visits to the state in an episode from its level's start, the
+  adjoint of the level's win-probability solve. λ is clipped at its 99th
+  percentile, floored at 1% of that and scaled to mean 1 over the GA training
+  states, and recomputed before every `epochs_per_eval` block of training.
+  Real replay states keep weight 1, so the GA states' share of the loss is
+  unchanged. The weight scales the state's soft target, which scales its
+  cross-entropy and leaves top-1 accuracy as it was; the logged training
+  loss is the weighted one.
+
   `weight_decay` is AdamW's; 0 is plain Adam.
 
   `stop_flag` is checked between epochs, rounds and phases, and is passed to
@@ -139,6 +153,8 @@ def curriculum_loop(
   `reporter` whose `check_command()` returns "stop", such as a
   `WebSocketReporter` built on the same flag.
   """
+  if state_weighting not in ("uniform", "lambda"):
+    raise ValueError(f"state_weighting must be uniform or lambda: {state_weighting!r}")
   grid_size = GRID_SIZE
   total_round_epochs = n_rounds * max_epochs_per_round
   knobs: dict[str, object] = {
@@ -157,6 +173,7 @@ def curriculum_loop(
     "holdout_frac": holdout_frac,
     "real_replay_ratio": real_replay_ratio,
     "dihedral_augment": dihedral_augment,
+    "state_weighting": state_weighting,
     "weight_decay": weight_decay,
     "checkpoint": str(checkpoint) if checkpoint else None,
   }
@@ -262,15 +279,47 @@ def curriculum_loop(
     def n_ga_states() -> int:
       return int(datasets[grid_size].train_mask.sum())
 
+    # The GA levels in the dataset, for their states' λ weights
+    lambdas = LevelLambdas(grid_size) if state_weighting == "lambda" else None
+
+    def add_levels(levels: list[mummymaze_rust.Level]) -> None:
+      """Add GA levels, and with `dihedral_augment` their variants, to the dataset."""
+      nonlocal datasets
+      if dihedral_augment:
+        levels = levels + [v for lev in levels for v in dihedral_variants(lev)]
+      n_levels_before = datasets[grid_size].n_levels
+      datasets = augment_dataset(datasets, levels)
+      if lambdas is not None:
+        lambdas.add(datasets[grid_size], n_levels_before, levels)
+
     def epoch_datasets() -> dict[int, BCDataset]:
-      """This epoch's training set: every GA state plus the replay sample."""
+      """This epoch's training set: every GA state plus the replay sample,
+      the GA states' targets scaled by their weights."""
       ds = datasets[grid_size]
       n_replay = min(len(real_train_states), round(real_replay_ratio * n_ga_states()))
-      if n_replay == 0:
-        return datasets
-      mask = np.asarray(ds.train_mask).copy()
-      mask[rng.choice(real_train_states, size=n_replay, replace=False)] = True
-      return {grid_size: dataclasses.replace(ds, train_mask=jnp.asarray(mask))}
+      if n_replay > 0:
+        mask = np.asarray(ds.train_mask).copy()
+        mask[rng.choice(real_train_states, size=n_replay, replace=False)] = True
+        ds = dataclasses.replace(ds, train_mask=jnp.asarray(mask))
+      if lambdas is not None:
+        with timer("lambda_weights"):
+          t0 = time.perf_counter()
+          weights = lambdas.weights(state.model)
+          rows = lambdas.rows
+          # Every GA state, and nothing else, gets a weight.
+          assert len(rows) == n_ga_states()
+          assert bool(np.asarray(datasets[grid_size].train_mask)[rows].all())
+          scale = np.ones(ds.n_states, dtype=np.float32)
+          scale[rows] = weights
+          ds = dataclasses.replace(
+            ds, action_targets=ds.action_targets * jnp.asarray(scale)[:, None]
+          )
+        print(
+          f"  λ weights: {len(rows)} GA states in {time.perf_counter() - t0:.1f}s, "
+          f"{np.mean(np.isclose(weights, 0.01 * weights.max())):.0%} at the floor, "
+          f"max {weights.max():.1f}"
+        )
+      return {grid_size: ds}
 
     # --- GA: one fitness expression per run, and what carries over ---
     fitness_expr = f"-abs(log_policy_win_prob - ({target_log_wp}))"
@@ -370,7 +419,7 @@ def curriculum_loop(
       print(f"  Generated in {time.time() - t0:.1f}s")
 
     train_levels, held_levels = split_holdout(initial_levels)
-    datasets = augment_dataset(datasets, train_levels, dihedral_augment)
+    add_levels(train_levels)
     print(f"  Dataset after augment: {n_ga_states()} states (gs={grid_size})")
 
     # Save initial levels
@@ -448,11 +497,12 @@ def curriculum_loop(
       for epoch_in_round in range(max_epochs_per_round):
         check_stop()
         emit({"type": "phase", "round": round_idx, "phase": "training"})
+        train_datasets = epoch_datasets()
         with timer("train"):
           state = train_epochs(
             state,
             session.config,
-            epoch_datasets(),
+            train_datasets,
             sources,
             session.reporter,
             log_fn=session.log_fn,
@@ -578,7 +628,7 @@ def curriculum_loop(
         joining = held_levels
         train_levels, held_levels = split_holdout(round_levels)
         with timer("augment"):
-          datasets = augment_dataset(datasets, joining + train_levels, dihedral_augment)
+          add_levels(joining + train_levels)
         print(f"  Dataset after augment: {n_ga_states()} train states (gs={grid_size})")
 
         if levels_dir:

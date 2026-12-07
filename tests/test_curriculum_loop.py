@@ -4,9 +4,17 @@ import json
 import threading
 from pathlib import Path
 
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import mummymaze_rust
+import numpy as np
 import pytest
 
+from src.train.augment import augment_dataset, dihedral_variants
 from src.train.curriculum_loop import curriculum_loop
+from src.train.dataset import load_bc_dataset
+from src.train.lambda_weights import LevelLambdas
 
 TINY = dict(
   seed=0,
@@ -227,3 +235,126 @@ def test_dihedral_augment_and_holdout_change_the_training_set(tmp_path: Path) ->
   n_neither = next(e for e in neither if e["type"] == "round_start")["n_total_states"]
   # 9 of 12 levels, each with 3 to 7 variants besides itself
   assert n_both > 2 * n_neither
+
+
+def test_lambda_weighting_run(tmp_path: Path) -> None:
+  """With λ weighting the loop runs the same course, and times the weights."""
+  events = _run(tmp_path, overrides={"state_weighting": "lambda"})
+  rest = [e["type"] for e in events if e["type"] != "phase"]
+  assert rest == [
+    "initial_levels",
+    "baseline",
+    "round_start",
+    "eval",
+    "eval",
+    *["ga_generation"] * 3,
+    "round_end",
+    "round_start",
+    "eval",
+    "eval",
+    "round_end",
+    "done",
+  ]
+  round_ends = [e for e in events if e["type"] == "round_end"]
+  assert all(e["timings"]["lambda_weights"] > 0 for e in round_ends)
+  config = json.loads((tmp_path / "curriculum_config.json").read_text())
+  assert config["state_weighting"] == "lambda"
+
+
+class _WaitPolicy(eqx.Module):
+  """Waits, all but always, whatever it sees."""
+
+  def __call__(self, obs: jax.Array) -> jax.Array:
+    return jnp.array([-20.0, -20.0, -20.0, -20.0, 0.0]) + 0.0 * jnp.sum(obs)
+
+
+def _dense_lambda(
+  level: mummymaze_rust.Level, probs: np.ndarray
+) -> tuple[dict[tuple, float], set[tuple]]:
+  """λ by a dense solve over the level's winnable states, keyed by state tuple:
+  (I - Qᵀ) λ = e_start, with `probs` renormalized over each state's moves.
+  Also the states reached from the start by moves of probability over 1e-3."""
+  graph = mummymaze_rust.build_graph(level)
+  states = [tuple(int(x) for x in s) for s in graph["states"]]
+  moves: dict[int, list[tuple[int, int | str]]] = {}
+  preds: dict[int, list[int]] = {}
+  winnable: set[int] = set()
+  for src, action, dst in graph["edges"]:
+    moves.setdefault(src, []).append((ACTIONS[action], dst))
+    if dst == "WIN":
+      winnable.add(src)
+    elif isinstance(dst, int):
+      preds.setdefault(dst, []).append(src)
+  frontier = list(winnable)
+  while frontier:
+    for p in preds.get(frontier.pop(), []):
+      if p not in winnable:
+        winnable.add(p)
+        frontier.append(p)
+
+  index = {s: i for i, s in enumerate(sorted(winnable))}
+  q = np.zeros((len(index), len(index)))
+  for s, i in index.items():
+    total = sum(probs[a] for a, _ in moves[s])
+    for a, dst in moves[s]:
+      if isinstance(dst, int) and dst in index:
+        q[i, index[dst]] += probs[a] / total
+  e_start = np.zeros(len(index))
+  e_start[index[graph["start_idx"]]] = 1.0
+  lam = np.linalg.solve(np.eye(len(index)) - q.T, e_start)
+
+  reached = {graph["start_idx"]}
+  frontier = [graph["start_idx"]]
+  while frontier:
+    s = frontier.pop()
+    total = sum(probs[a] for a, _ in moves[s])
+    for a, dst in moves[s]:
+      if isinstance(dst, int) and probs[a] / total > 1e-3 and dst not in reached:
+        reached.add(dst)
+        frontier.append(dst)
+  return {states[s]: lam[i] for s, i in index.items()}, {states[s] for s in reached}
+
+
+ACTIONS = {"N": 0, "S": 1, "E": 2, "W": 3, "wait": 4}
+
+
+def test_lambda_weights_on_levels() -> None:
+  """Weights belong to their rows' states, average 1 over the GA states, and
+  a state the policy does not reach from the start gets the floor."""
+  real = load_bc_dataset(Path("mazes"))[0][6]
+  levels = mummymaze_rust.generate_random_solvable(2, grid_size=6, seed=3)
+  levels = levels + [v for lev in levels for v in dihedral_variants(lev)]
+  ds = augment_dataset({6: real}, levels)[6]
+  lambdas = LevelLambdas(6)
+  lambdas.add(ds, real.n_levels, levels)
+
+  rows = lambdas.rows
+  assert sorted(rows.tolist()) == list(range(real.n_states, ds.n_states))
+  model = _WaitPolicy()
+  lam = lambdas.lambdas(model)
+  weights = lambdas.weights(model)
+  assert (weights > 0).all()
+  assert weights.mean() == pytest.approx(1.0, rel=1e-5)
+  floor = 0.01 * weights.max()
+
+  probs = np.exp([-20.0, -20.0, -20.0, -20.0, 0.0])
+  probs /= probs.sum()
+  tuples = np.asarray(ds.state_tuples)[rows]
+  bank_idx = np.asarray(ds.level_idx)[rows]
+  n_unreached = 0
+  for i, level in enumerate(levels):
+    mine = bank_idx == real.n_levels + i
+    expected, reached = _dense_lambda(level, probs)
+    # The level's rows are its winnable states, each with its own λ.
+    got = {tuple(t.tolist()): x for t, x in zip(tuples[mine], lam[mine])}
+    assert got.keys() == expected.keys()
+    for state, x in got.items():
+      assert x == pytest.approx(expected[state], rel=1e-3, abs=1e-6)
+    # The policy waits wherever waiting is a move (a wait that changes
+    # nothing is not one), so a state off its likely moves it reaches with
+    # probability 1e-8 or less.
+    unreached = np.array([tuple(t.tolist()) not in reached for t in tuples[mine]])
+    assert weights[mine][unreached] == pytest.approx(floor, rel=1e-5)
+    assert (weights[mine][~unreached] > floor).any()
+    n_unreached += int(unreached.sum())
+  assert n_unreached > 0

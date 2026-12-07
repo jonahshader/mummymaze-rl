@@ -65,6 +65,15 @@ def main() -> None:
     action="store_true",
     help="Don't train on the GA levels' rotations and mirrors",
   )
+  parser.add_argument(
+    "--state-weighting",
+    choices=["uniform", "lambda"],
+    default="uniform",
+    help="How much each GA training state counts in the BC loss: the same "
+    "(uniform), or by its expected visits under the current policy, the "
+    "adjoint of its level's win-probability solve, recomputed every epoch "
+    "(lambda)",
+  )
   parser.add_argument("--batch-size", type=int, default=1024)
   parser.add_argument("--lr", type=float, default=3e-4)
   parser.add_argument("--weight-decay", type=float, default=0.01)
@@ -94,6 +103,7 @@ def main() -> None:
     holdout_frac=args.holdout_frac,
     real_replay_ratio=args.real_replay_ratio,
     dihedral_augment=not args.no_dihedral_augment,
+    state_weighting=args.state_weighting,
     batch_size=args.batch_size,
     lr=args.lr,
     weight_decay=args.weight_decay,
