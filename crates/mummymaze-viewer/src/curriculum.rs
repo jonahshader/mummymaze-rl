@@ -23,8 +23,14 @@ pub struct CurriculumConfig {
     pub ga_pop_size: u32,
     pub ga_generations: u32,
     pub n_random_levels: u32,
+    pub ga_structure_weight: f64,
+    pub ga_carry_over: bool,
+    pub holdout_frac: f64,
+    pub real_replay_ratio: f64,
+    pub dihedral_augment: bool,
     pub batch_size: u32,
     pub lr: f64,
+    pub weight_decay: f64,
     pub seed: u32,
     pub arch: String,
     /// JSON object text; empty for none.
@@ -37,8 +43,11 @@ pub struct CurriculumConfig {
 }
 
 impl Default for CurriculumConfig {
-    /// Run 2's command in `docs/CURRICULUM_TRAINING.md`, except the checkpoint
-    /// directory, which is new for every run.
+    /// The loop's recommended configuration: the sizes, model and starting
+    /// checkpoint of run 2's command in `docs/CURRICULUM_TRAINING.md`, with
+    /// the learning rate and the level and training settings of
+    /// `curriculum_loop()`'s defaults. The checkpoint directory is new for
+    /// every run.
     fn default() -> Self {
         CurriculumConfig {
             n_rounds: 200,
@@ -50,8 +59,14 @@ impl Default for CurriculumConfig {
             ga_pop_size: 16,
             ga_generations: 20,
             n_random_levels: 1024,
+            ga_structure_weight: 1.0,
+            ga_carry_over: true,
+            holdout_frac: 0.25,
+            real_replay_ratio: 1.0,
+            dihedral_augment: true,
             batch_size: 2048,
-            lr: 1e-3,
+            lr: 3e-4,
+            weight_decay: 0.01,
             seed: 0,
             arch: "resnet-attn".into(),
             hparams: r#"{"attn_res": true, "width": 4}"#.into(),
@@ -86,8 +101,14 @@ impl CurriculumConfig {
             "ga_pop_size": self.ga_pop_size,
             "ga_generations": self.ga_generations,
             "n_random_levels": self.n_random_levels,
+            "ga_structure_weight": self.ga_structure_weight,
+            "ga_carry_over": self.ga_carry_over,
+            "holdout_frac": self.holdout_frac,
+            "real_replay_ratio": self.real_replay_ratio,
+            "dihedral_augment": self.dihedral_augment,
             "batch_size": self.batch_size,
             "lr": self.lr,
+            "weight_decay": self.weight_decay,
             "seed": self.seed,
             "arch": self.arch.trim(),
             "hparams": hparams,
@@ -537,15 +558,44 @@ mod tests {
     }
 
     #[test]
-    fn default_config_is_run_2_in_a_new_directory() {
+    fn default_config_is_recommended_in_a_new_directory() {
         let c = CurriculumConfig::default();
         assert!(c.checkpoint_dir.starts_with("checkpoints/curriculum-gs6-20"));
         assert_ne!(c.checkpoint_dir, "checkpoints/resnet-attn-width4");
         assert_ne!(c.checkpoint_dir, "checkpoints/curriculum-gs6-run2");
         let json = c.to_json().unwrap();
+        // Run 2's sizes and model.
         assert_eq!(json["hparams"]["width"], 4);
         assert_eq!(json["hparams"]["attn_res"], true);
         assert_eq!(json["n_ga_runs"], 64);
+        assert_eq!(json["batch_size"], 2048);
+        // `curriculum_loop()`'s defaults for the rest, under its keyword names.
+        assert_eq!(json["lr"], 3e-4);
+        assert_eq!(json["ga_structure_weight"], 1.0);
+        assert_eq!(json["ga_carry_over"], true);
+        assert_eq!(json["holdout_frac"], 0.25);
+        assert_eq!(json["real_replay_ratio"], 1.0);
+        assert_eq!(json["dihedral_augment"], true);
+        assert_eq!(json["weight_decay"], 0.01);
+    }
+
+    #[test]
+    fn settings_turned_off_are_sent_as_set() {
+        let c = CurriculumConfig {
+            ga_structure_weight: 0.0,
+            ga_carry_over: false,
+            holdout_frac: 0.0,
+            real_replay_ratio: 0.0,
+            dihedral_augment: false,
+            weight_decay: 0.0,
+            ..CurriculumConfig::default()
+        };
+        let json = c.to_json().unwrap();
+        for key in ["ga_structure_weight", "holdout_frac", "real_replay_ratio", "weight_decay"] {
+            assert_eq!(json[key], 0.0, "{key}");
+        }
+        assert_eq!(json["ga_carry_over"], false);
+        assert_eq!(json["dihedral_augment"], false);
     }
 
     #[test]

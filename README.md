@@ -111,8 +111,9 @@ cargo run --manifest-path crates/mummymaze-viewer/Cargo.toml --release -- mazes/
 ```
 
 Open the **Curriculum** tab, press **Configure** to check the settings (they default
-to run 2 of `docs/CURRICULUM_TRAINING.md`, writing to a new
-`checkpoints/curriculum-gs6-<timestamp>` directory), and press **Start**. The tab
+to the loop's recommended settings, run 2's sizes and model from
+`docs/CURRICULUM_TRAINING.md` with `curriculum_loop()`'s defaults for the rest, writing
+to a new `checkpoints/curriculum-gs6-<timestamp>` directory), and press **Start**. The tab
 shows the round, the phase, the latest round and validation win probabilities, and
 plots validation win probability per epoch; click a generated level to play it.
 **Stop** ends the run within about an epoch or a GA generation.

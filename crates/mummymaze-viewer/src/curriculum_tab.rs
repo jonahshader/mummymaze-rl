@@ -316,7 +316,10 @@ fn draw_config_window(ui: &mut Ui, config: &mut CurriculumConfig, show: &mut boo
         .resizable(false)
         .default_width(360.0)
         .show(ui.ctx(), |ui| {
-            ui.label("Defaults are run 2 of docs/CURRICULUM_TRAINING.md.");
+            ui.label(
+                "Defaults are the loop's recommended settings: run 2's sizes and model \
+                 (docs/CURRICULUM_TRAINING.md) with curriculum_loop()'s defaults for the rest.",
+            );
             egui::Grid::new("curriculum_config_grid")
                 .num_columns(2)
                 .spacing([8.0, 4.0])
@@ -335,8 +338,10 @@ fn draw_config_window(ui: &mut Ui, config: &mut CurriculumConfig, show: &mut boo
                     ui.add(egui::DragValue::new(&mut config.epochs_per_eval).range(1..=100));
                     ui.end_row();
 
-                    ui.label("Win prob threshold:")
-                        .on_hover_text("On the round's own levels; ends the round");
+                    ui.label("Win prob threshold:").on_hover_text(
+                        "On the round's held-out levels, or its training levels when none are \
+                         held out; reaching it ends the round",
+                    );
                     ui.add(
                         egui::DragValue::new(&mut config.win_prob_threshold)
                             .range(0.0..=1.0)
@@ -371,6 +376,57 @@ fn draw_config_window(ui: &mut Ui, config: &mut CurriculumConfig, show: &mut boo
                     ui.add(egui::DragValue::new(&mut config.n_random_levels).range(1..=100_000));
                     ui.end_row();
 
+                    ui.label("GA structure weight:").on_hover_text(
+                        "Weight of how far, in decades, a level's solution length and state \
+                         count are from those of the real level its GA run aims at; 0 scores \
+                         a level on policy win prob alone",
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut config.ga_structure_weight)
+                            .range(0.0..=f64::INFINITY)
+                            .speed(0.05)
+                            .max_decimals(3),
+                    );
+                    ui.end_row();
+
+                    ui.label("GA carry-over:").on_hover_text(
+                        "Each GA run continues from its population of the round before, with \
+                         fresh random seed levels dealt in; off starts every round from the \
+                         random levels alone",
+                    );
+                    ui.checkbox(&mut config.ga_carry_over, "");
+                    ui.end_row();
+
+                    ui.label("Holdout fraction:").on_hover_text(
+                        "Share of each round's levels kept out of training until the next \
+                         round, on which the threshold is checked; 0 checks it on the levels \
+                         just trained on",
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut config.holdout_frac)
+                            .range(0.0..=0.9)
+                            .speed(0.01)
+                            .max_decimals(3),
+                    );
+                    ui.end_row();
+
+                    ui.label("Real replay ratio:").on_hover_text(
+                        "Real training states sampled into each epoch per GA training state; \
+                         0 trains on GA levels alone",
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut config.real_replay_ratio)
+                            .range(0.0..=f64::INFINITY)
+                            .speed(0.05)
+                            .max_decimals(3),
+                    );
+                    ui.end_row();
+
+                    ui.label("Dihedral augment:")
+                        .on_hover_text("Train on each GA level's rotations and mirrors too");
+                    ui.checkbox(&mut config.dihedral_augment, "");
+                    ui.end_row();
+
                     ui.label("Batch size:");
                     ui.add(egui::DragValue::new(&mut config.batch_size).range(1..=65_536));
                     ui.end_row();
@@ -381,6 +437,16 @@ fn draw_config_window(ui: &mut Ui, config: &mut CurriculumConfig, show: &mut boo
                             .range(1e-6..=1e-1)
                             .speed(1e-5)
                             .max_decimals(6),
+                    );
+                    ui.end_row();
+
+                    ui.label("Weight decay:")
+                        .on_hover_text("AdamW's weight decay; 0 is plain Adam");
+                    ui.add(
+                        egui::DragValue::new(&mut config.weight_decay)
+                            .range(0.0..=f64::INFINITY)
+                            .speed(1e-3)
+                            .max_decimals(4),
                     );
                     ui.end_row();
 
@@ -417,7 +483,7 @@ fn draw_config_window(ui: &mut Ui, config: &mut CurriculumConfig, show: &mut boo
                     ui.end_row();
                 });
             ui.separator();
-            if ui.button("Reset to run 2 defaults").clicked() {
+            if ui.button("Reset to defaults").clicked() {
                 *config = CurriculumConfig::default();
             }
         });
