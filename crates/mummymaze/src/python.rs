@@ -230,6 +230,15 @@ impl PyLevel {
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
     }
 
+    /// Reconstruct a Level from a JSON string (as returned by to_json), such
+    /// as a line of a curriculum run's `levels/round_*.jsonl`.
+    #[staticmethod]
+    fn from_json(s: &str) -> PyResult<Self> {
+        serde_json::from_str(s)
+            .map(|inner| PyLevel { inner })
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+    }
+
     /// Reconstruct a Level from a dict (as returned by to_dict).
     #[staticmethod]
     #[pyo3(signature = (d,))]
