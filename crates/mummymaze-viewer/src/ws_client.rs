@@ -107,7 +107,10 @@ pub enum AdversarialEvent {
 /// Curriculum loop progress event: `curriculum_loop`'s `on_event` dicts, as
 /// listed in the module docstring of `src/train/curriculum_loop.py`, plus the
 /// server's `error`. `round` is `None` before round 0 (the initial levels).
-/// Levels are `Level` JSON strings, parsed by the receiver.
+/// Levels are `Level` JSON strings, parsed by the receiver. A mean win prob
+/// counts a level the policy cannot win as 0; the `*_nonzero` means leave
+/// such levels out, to compare with numbers recorded before 2026-12-07.
+/// Fields the server adds later are ignored.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 #[serde(rename_all = "snake_case")]
@@ -132,11 +135,24 @@ pub enum CurriculumEvent {
         levels: Vec<String>,
         levels_path: Option<String>,
         n_val_levels: u32,
+        /// Of `levels`, how many are held out of training until round 0 ends.
+        n_holdout: u32,
+        /// `None` for random levels.
+        ga_stats: Option<GaStats>,
+    },
+    /// The starting model on the validation levels, before any training:
+    /// once, after `initial_levels` and before round 0.
+    Baseline {
+        val_mean_win_prob: f64,
+        val_mean_win_prob_nonzero: f64,
+        n_val_zero: u32,
     },
     RoundStart {
         round: u32,
         n_rounds: u32,
         n_round_levels: u32,
+        /// Of the round's levels, how many are held out of its training.
+        n_holdout: u32,
         n_total_states: u64,
     },
     Eval {
@@ -144,8 +160,14 @@ pub enum CurriculumEvent {
         round: u32,
         epoch_in_round: u32,
         epoch: u32,
+        /// The threshold metric: on the round's held-out levels, or on its
+        /// training levels when none are held out.
         round_mean_win_prob: f64,
+        /// On the round's training levels.
+        round_train_win_prob: f64,
         val_mean_win_prob: f64,
+        val_mean_win_prob_nonzero: f64,
+        n_val_zero: u32,
         win_prob_threshold: f64,
     },
     RoundEnd {
@@ -155,6 +177,8 @@ pub enum CurriculumEvent {
         timings: BTreeMap<String, f64>,
         threshold_reached: bool,
         epochs_in_round: u32,
+        /// `None` on the last round, which runs no GA.
+        ga_stats: Option<GaStats>,
     },
     Done {
         stopped: bool,
@@ -163,6 +187,14 @@ pub enum CurriculumEvent {
     Error {
         message: String,
     },
+}
+
+/// The medians of the levels a curriculum GA returned.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct GaStats {
+    /// BFS solution length.
+    pub bfs_moves_median: f64,
+    pub n_states_median: f64,
 }
 
 /// What a curriculum run is doing, from its `phase` events.
@@ -662,24 +694,41 @@ pub(crate) mod tests {
     use super::*;
 
     /// Every shape of `curriculum_event` the server sends, as it sends them:
-    /// captured from `curriculum_loop` runs started from scratch and from a
-    /// checkpoint (paths shortened, level lists cut to one), plus a stopped
-    /// run's `done` and the server's `error` for an exception in the loop.
+    /// captured from `curriculum_loop` at tiny settings (`n_rounds=2`,
+    /// `max_epochs_per_round=1`, `ga_generations=1`, `n_ga_runs=3`, the rest
+    /// its defaults), on CPU. Lines 0 to 16 are a run from scratch; 17 to 22
+    /// a run from that run's last checkpoint, stopped at its `baseline`; the
+    /// last line is the server's `error` for an exception in the loop. Paths
+    /// are shortened and level lists cut to one.
     pub(crate) const SERVER_MESSAGES: &str = r##"{"type": "curriculum_event", "event": {"type": "phase", "round": null, "phase": "initial_levels"}}
-{"type": "curriculum_event", "event": {"type": "initial_levels", "source": "random", "levels": ["{\"grid_size\":6,\"flip\":false,\"walls\":[24,8,12,12,10,15,0,0,0,0,1,4,12,8,0,10,0,0,0,0,3,11,11,3,3,3,0,0,0,0,1,2,1,0,0,6,0,0,0,0,1,0,0,2,1,14,0,0,0,0,5,4,4,4,4,14,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],\"player_row\":4,\"player_col\":5,\"mummy1_row\":3,\"mummy1_col\":0,\"mummy2_row\":99,\"mummy2_col\":99,\"scorpion_row\":99,\"scorpion_col\":99,\"trap1_row\":5,\"trap1_col\":0,\"trap2_row\":0,\"trap2_col\":3,\"trap_count\":2,\"has_mummy2\":false,\"has_scorpion\":false,\"gate_row\":99,\"gate_col\":99,\"has_gate\":false,\"key_row\":99,\"key_col\":99,\"exit_row\":0,\"exit_col\":0,\"exit_mask\":16}"], "levels_path": "checkpoints/curriculum-gs6-20261206-230000/levels/round_initial.jsonl", "n_val_levels": 176}}
-{"type": "curriculum_event", "event": {"type": "round_start", "round": 0, "n_rounds": 2, "n_round_levels": 4, "n_total_states": 95}}
+{"type": "curriculum_event", "event": {"type": "initial_levels", "source": "random", "levels": ["{\"grid_size\":6,\"flip\":false,\"walls\":[9,8,12,8,8,10,0,0,0,0,5,0,8,2,1,2,0,0,0,0,9,2,1,0,4,2,0,0,0,0,1,0,2,5,8,6,0,0,0,0,7,1,0,8,0,10,0,0,0,0,13,4,4,66,5,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],\"player_row\":4,\"player_col\":3,\"mummy1_row\":2,\"mummy1_col\":1,\"mummy2_row\":99,\"mummy2_col\":99,\"scorpion_row\":2,\"scorpion_col\":5,\"trap1_row\":99,\"trap1_col\":99,\"trap2_row\":99,\"trap2_col\":99,\"trap_count\":0,\"has_mummy2\":false,\"has_scorpion\":true,\"gate_row\":1,\"gate_col\":0,\"has_gate\":true,\"key_row\":1,\"key_col\":0,\"exit_row\":5,\"exit_col\":3,\"exit_mask\":64}"], "levels_path": "checkpoints/curriculum-gs6-20261207-010000/levels/round_initial.jsonl", "n_val_levels": 176, "n_holdout": 3, "ga_stats": null}}
+{"type": "curriculum_event", "event": {"type": "baseline", "val_mean_win_prob": 0.024680767270597478, "val_mean_win_prob_nonzero": 0.02585604190253069, "n_val_zero": 8}}
+{"type": "curriculum_event", "event": {"type": "round_start", "round": 0, "n_rounds": 2, "n_round_levels": 12, "n_holdout": 3, "n_total_states": 880}}
 {"type": "curriculum_event", "event": {"type": "phase", "round": 0, "phase": "training"}}
 {"type": "curriculum_event", "event": {"type": "phase", "round": 0, "phase": "evaluating"}}
-{"type": "curriculum_event", "event": {"type": "eval", "round": 0, "epoch_in_round": 0, "epoch": 1, "round_mean_win_prob": 0.21358895097870986, "val_mean_win_prob": 0.028658783477516523, "win_prob_threshold": 0.8}}
+{"type": "curriculum_event", "event": {"type": "eval", "round": 0, "epoch_in_round": 0, "epoch": 1, "round_mean_win_prob": 0.6590000288367354, "round_train_win_prob": 0.168418060019391, "val_mean_win_prob": 0.030633293490079986, "val_mean_win_prob_nonzero": 0.032092021751512365, "n_val_zero": 8, "win_prob_threshold": 0.8}}
 {"type": "curriculum_event", "event": {"type": "phase", "round": 0, "phase": "ga"}}
-{"type": "curriculum_event", "event": {"type": "ga_generation", "round": 0, "generation": 0, "generations": 1, "best_fitness": -0.09885716069519668, "avg_fitness": -0.2814968846257939, "solvable_rate": 1.0, "total_pop": 8}}
-{"type": "curriculum_event", "event": {"type": "round_end", "round": 0, "levels": ["{\"grid_size\":6,\"flip\":false,\"walls\":[9,12,8,8,8,14,0,0,0,0,1,12,2,1,0,14,0,0,0,0,1,12,6,1,0,10,0,0,0,0,1,8,12,4,4,2,0,0,0,0,1,2,15,9,10,3,0,0,0,0,65,6,15,7,5,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],\"player_row\":3,\"player_col\":1,\"mummy1_row\":5,\"mummy1_col\":4,\"mummy2_row\":99,\"mummy2_col\":99,\"scorpion_row\":2,\"scorpion_col\":4,\"trap1_row\":99,\"trap1_col\":99,\"trap2_row\":99,\"trap2_col\":99,\"trap_count\":0,\"has_mummy2\":false,\"has_scorpion\":true,\"gate_row\":99,\"gate_col\":99,\"has_gate\":false,\"key_row\":99,\"key_col\":99,\"exit_row\":5,\"exit_col\":0,\"exit_mask\":64}"], "levels_path": "checkpoints/curriculum-gs6-20261206-230000/levels/round_000.jsonl", "timings": {"train": 2.900592535999749, "eval_round": 0.9362814859996433, "eval_val": 2.344401607999316, "ga": 1.2533596499997657, "augment": 0.2796587590019044}, "threshold_reached": false, "epochs_in_round": 1}}
-{"type": "curriculum_event", "event": {"type": "round_end", "round": 1, "levels": [], "levels_path": null, "timings": {"train": 2.406768001997989, "eval_round": 0.9272189520015672, "eval_val": 2.301223161000962, "ga": 0.0, "augment": 0.0}, "threshold_reached": false, "epochs_in_round": 1}}
+{"type": "curriculum_event", "event": {"type": "ga_generation", "round": 0, "generation": 0, "generations": 1, "best_fitness": -0.8288082043045361, "avg_fitness": -1.834622038351507, "solvable_rate": 1.0, "total_pop": 23}}
+{"type": "curriculum_event", "event": {"type": "ga_generation", "round": 0, "generation": 1, "generations": 1, "best_fitness": -0.7387652943412102, "avg_fitness": -1.6266768237237754, "solvable_rate": 0.6666666666666666, "total_pop": 17}}
+{"type": "curriculum_event", "event": {"type": "round_end", "round": 0, "levels": ["{\"grid_size\":6,\"flip\":false,\"walls\":[129,8,12,12,12,10,0,0,0,0,1,0,8,8,12,2,0,0,0,0,1,0,0,0,14,3,0,0,0,0,1,4,0,6,15,7,0,0,0,0,3,9,0,8,8,10,0,0,0,0,5,4,4,4,4,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],\"player_row\":0,\"player_col\":5,\"mummy1_row\":3,\"mummy1_col\":4,\"mummy2_row\":4,\"mummy2_col\":3,\"scorpion_row\":2,\"scorpion_col\":3,\"trap1_row\":2,\"trap1_col\":0,\"trap2_row\":99,\"trap2_col\":99,\"trap_count\":1,\"has_mummy2\":true,\"has_scorpion\":true,\"gate_row\":99,\"gate_col\":99,\"has_gate\":false,\"key_row\":99,\"key_col\":99,\"exit_row\":0,\"exit_col\":0,\"exit_mask\":128}"], "levels_path": "checkpoints/curriculum-gs6-20261207-010000/levels/round_000.jsonl", "timings": {"train": 15.16759869499947, "eval_round": 1.1752706309998757, "eval_val": 1.6925631779995456, "ga": 0.8354501579997304, "augment": 0.16451926900117542}, "threshold_reached": false, "epochs_in_round": 1, "ga_stats": {"bfs_moves_median": 5.0, "n_states_median": 39.0}}}
+{"type": "curriculum_event", "event": {"type": "round_start", "round": 1, "n_rounds": 2, "n_round_levels": 3, "n_holdout": 1, "n_total_states": 1240}}
+{"type": "curriculum_event", "event": {"type": "phase", "round": 1, "phase": "training"}}
+{"type": "curriculum_event", "event": {"type": "phase", "round": 1, "phase": "evaluating"}}
+{"type": "curriculum_event", "event": {"type": "eval", "round": 1, "epoch_in_round": 0, "epoch": 2, "round_mean_win_prob": 0.05457975910798498, "round_train_win_prob": 0.031855266068353164, "val_mean_win_prob": 0.029587344605747565, "val_mean_win_prob_nonzero": 0.03099626577744983, "n_val_zero": 8, "win_prob_threshold": 0.8}}
+{"type": "curriculum_event", "event": {"type": "round_end", "round": 1, "levels": [], "levels_path": null, "timings": {"train": 10.740917507999256, "eval_round": 1.2306251199988765, "eval_val": 1.8166466900001979, "ga": 0.0, "augment": 0.0}, "threshold_reached": false, "epochs_in_round": 1, "ga_stats": null}}
 {"type": "curriculum_event", "event": {"type": "done", "stopped": false, "rounds_completed": 2}}
-{"type": "curriculum_event", "event": {"type": "ga_generation", "round": null, "generation": 0, "generations": 1, "best_fitness": -0.009309832475399515, "avg_fitness": -1.162407652868725, "solvable_rate": 1.0, "total_pop": 8}}
-{"type": "curriculum_event", "event": {"type": "initial_levels", "source": "ga", "levels": ["{\"grid_size\":6,\"flip\":false,\"walls\":[9,10,15,9,8,10,0,0,0,0,5,0,8,0,2,3,0,0,0,0,13,0,0,4,0,32,0,0,0,0,13,0,0,8,2,3,0,0,0,0,11,5,4,0,0,2,0,0,0,0,5,12,12,4,4,6,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],\"player_row\":0,\"player_col\":4,\"mummy1_row\":0,\"mummy1_col\":1,\"mummy2_row\":99,\"mummy2_col\":99,\"scorpion_row\":5,\"scorpion_col\":0,\"trap1_row\":99,\"trap1_col\":99,\"trap2_row\":99,\"trap2_col\":99,\"trap_count\":0,\"has_mummy2\":false,\"has_scorpion\":true,\"gate_row\":1,\"gate_col\":0,\"has_gate\":true,\"key_row\":5,\"key_col\":2,\"exit_row\":2,\"exit_col\":5,\"exit_mask\":32}"], "levels_path": "checkpoints/curriculum-gs6-20261206-231500/levels/round_initial.jsonl", "n_val_levels": 176}}
+{"type": "curriculum_event", "event": {"type": "phase", "round": null, "phase": "initial_levels"}}
+{"type": "curriculum_event", "event": {"type": "ga_generation", "round": null, "generation": 0, "generations": 1, "best_fitness": -0.9847268847645656, "avg_fitness": -2.0117890091474995, "solvable_rate": 1.0, "total_pop": 21}}
+{"type": "curriculum_event", "event": {"type": "ga_generation", "round": null, "generation": 1, "generations": 1, "best_fitness": -0.5185126655120047, "avg_fitness": -1.5855259088403066, "solvable_rate": 0.5714285714285714, "total_pop": 15}}
+{"type": "curriculum_event", "event": {"type": "initial_levels", "source": "ga", "levels": ["{\"grid_size\":6,\"flip\":false,\"walls\":[24,8,10,13,8,10,0,0,0,0,1,4,0,14,7,3,0,0,0,0,5,12,2,13,8,2,0,0,0,0,15,11,1,8,2,7,0,0,0,0,9,4,0,2,1,10,0,0,0,0,5,12,6,5,6,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],\"player_row\":3,\"player_col\":3,\"mummy1_row\":5,\"mummy1_col\":0,\"mummy2_row\":99,\"mummy2_col\":99,\"scorpion_row\":99,\"scorpion_col\":99,\"trap1_row\":99,\"trap1_col\":99,\"trap2_row\":99,\"trap2_col\":99,\"trap_count\":0,\"has_mummy2\":false,\"has_scorpion\":false,\"gate_row\":4,\"gate_col\":2,\"has_gate\":true,\"key_row\":2,\"key_col\":0,\"exit_row\":0,\"exit_col\":0,\"exit_mask\":16}"], "levels_path": "checkpoints/curriculum-gs6-20261207-011500/levels/round_initial.jsonl", "n_val_levels": 176, "n_holdout": 1, "ga_stats": {"bfs_moves_median": 6.0, "n_states_median": 39.0}}}
+{"type": "curriculum_event", "event": {"type": "baseline", "val_mean_win_prob": 0.029587344605747565, "val_mean_win_prob_nonzero": 0.03099626577744983, "n_val_zero": 8}}
 {"type": "curriculum_event", "event": {"type": "done", "stopped": true, "rounds_completed": 0}}
 {"type": "curriculum_event", "event": {"type": "error", "message": "TypeError: curriculum_loop() got an unexpected keyword argument 'no_such_knob'"}}"##;
+
+    /// serde_json parses a float to within an ulp, not exactly.
+    pub(crate) fn assert_close(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-12, "{a} != {b}");
+    }
 
     pub(crate) fn dispatch(text: &str) -> Option<ServerEvent> {
         let (event_tx, event_rx) = mpsc::channel();
@@ -710,66 +759,154 @@ pub(crate) mod tests {
             }
             kinds.push(std::mem::discriminant(&ev));
         }
-        assert_eq!(
-            phases,
-            [
-                CurriculumPhase::InitialLevels,
-                CurriculumPhase::Training,
-                CurriculumPhase::Evaluating,
-                CurriculumPhase::Ga,
-            ]
-        );
+        phases.dedup();
+        for phase in [
+            CurriculumPhase::InitialLevels,
+            CurriculumPhase::Training,
+            CurriculumPhase::Evaluating,
+            CurriculumPhase::Ga,
+        ] {
+            assert!(phases.contains(&phase), "{phase:?}");
+        }
         kinds.sort_by_key(|d| format!("{d:?}"));
         kinds.dedup();
-        assert_eq!(kinds.len(), 8, "one of each CurriculumEvent variant");
+        assert_eq!(kinds.len(), 9, "one of each CurriculumEvent variant");
+    }
+
+    fn curriculum_event(line: usize) -> CurriculumEvent {
+        match dispatch(SERVER_MESSAGES.lines().nth(line).unwrap()) {
+            Some(ServerEvent::Curriculum(ev)) => ev,
+            other => panic!("not a curriculum event: {other:?}"),
+        }
     }
 
     #[test]
     fn curriculum_event_fields_survive() {
-        let lines: Vec<&str> = SERVER_MESSAGES.lines().collect();
-        match dispatch(lines[5]) {
-            Some(ServerEvent::Curriculum(CurriculumEvent::Eval {
+        match curriculum_event(1) {
+            CurriculumEvent::InitialLevels {
+                source,
+                n_val_levels: 176,
+                n_holdout: 3,
+                ga_stats: None,
+                ..
+            } => assert_eq!(source, "random"),
+            other => panic!("expected random initial levels, got {other:?}"),
+        }
+        match curriculum_event(2) {
+            CurriculumEvent::Baseline {
+                val_mean_win_prob,
+                val_mean_win_prob_nonzero,
+                n_val_zero: 8,
+            } => {
+                assert_close(val_mean_win_prob, 0.024680767270597478);
+                assert_close(val_mean_win_prob_nonzero, 0.02585604190253069);
+            }
+            other => panic!("expected the baseline, got {other:?}"),
+        }
+        match curriculum_event(3) {
+            CurriculumEvent::RoundStart {
+                round: 0,
+                n_round_levels: 12,
+                n_holdout: 3,
+                n_total_states: 880,
+                ..
+            } => {}
+            other => panic!("expected round 0's start, got {other:?}"),
+        }
+        match curriculum_event(6) {
+            CurriculumEvent::Eval {
                 round,
                 epoch_in_round,
                 epoch,
                 round_mean_win_prob,
+                round_train_win_prob,
                 val_mean_win_prob,
+                val_mean_win_prob_nonzero,
+                n_val_zero,
                 win_prob_threshold,
-            })) => {
+            } => {
                 assert_eq!((round, epoch_in_round, epoch), (0, 0, 1));
-                assert!((round_mean_win_prob - 0.21358895097870986).abs() < 1e-12);
-                assert!((val_mean_win_prob - 0.028658783477516523).abs() < 1e-12);
+                assert_close(round_mean_win_prob, 0.6590000288367354);
+                assert_close(round_train_win_prob, 0.168418060019391);
+                assert_close(val_mean_win_prob, 0.030633293490079986);
+                assert_close(val_mean_win_prob_nonzero, 0.032092021751512365);
+                assert_eq!(n_val_zero, 8);
                 assert_eq!(win_prob_threshold, 0.8);
             }
             other => panic!("expected eval, got {other:?}"),
         }
-        match dispatch(lines[11]) {
-            Some(ServerEvent::Curriculum(CurriculumEvent::GaGeneration {
-                round: None,
-                total_pop: 8,
+        match curriculum_event(10) {
+            CurriculumEvent::RoundEnd {
+                round: 0,
+                levels,
+                ga_stats: Some(stats),
                 ..
-            })) => {}
-            other => panic!("expected the initial GA's generation, got {other:?}"),
+            } => {
+                assert_eq!(levels.len(), 1);
+                assert_eq!(
+                    stats,
+                    GaStats { bfs_moves_median: 5.0, n_states_median: 39.0 }
+                );
+            }
+            other => panic!("expected round 0's end, got {other:?}"),
         }
-        match dispatch(lines[9]) {
-            Some(ServerEvent::Curriculum(CurriculumEvent::RoundEnd {
+        match curriculum_event(15) {
+            CurriculumEvent::RoundEnd {
                 round: 1,
                 levels,
                 levels_path: None,
                 timings,
+                ga_stats: None,
                 ..
-            })) => {
+            } => {
                 assert!(levels.is_empty());
                 assert!(timings.contains_key("eval_val"));
             }
             other => panic!("expected the last round's end, got {other:?}"),
         }
-        match dispatch(lines[13]) {
-            Some(ServerEvent::Curriculum(CurriculumEvent::Done {
+        match curriculum_event(18) {
+            CurriculumEvent::GaGeneration {
+                round: None,
+                total_pop: 21,
+                ..
+            } => {}
+            other => panic!("expected the initial GA's generation, got {other:?}"),
+        }
+        match curriculum_event(20) {
+            CurriculumEvent::InitialLevels {
+                source,
+                n_holdout: 1,
+                ga_stats: Some(stats),
+                ..
+            } => {
+                assert_eq!(source, "ga");
+                assert_eq!(
+                    stats,
+                    GaStats { bfs_moves_median: 6.0, n_states_median: 39.0 }
+                );
+            }
+            other => panic!("expected the initial GA's levels, got {other:?}"),
+        }
+        match curriculum_event(22) {
+            CurriculumEvent::Done {
                 stopped: true,
                 rounds_completed: 0,
-            })) => {}
+            } => {}
             other => panic!("expected a stopped done, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_field_the_server_adds_later_is_ignored() {
+        let line = SERVER_MESSAGES
+            .lines()
+            .nth(2)
+            .unwrap()
+            .replace(r#""n_val_zero": 8"#, r#""n_val_zero": 8, "not_yet_sent": [1, 2]"#);
+        assert_ne!(line, SERVER_MESSAGES.lines().nth(2).unwrap());
+        assert!(matches!(
+            dispatch(&line),
+            Some(ServerEvent::Curriculum(CurriculumEvent::Baseline { n_val_zero: 8, .. }))
+        ));
     }
 }

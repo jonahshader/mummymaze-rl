@@ -1,7 +1,10 @@
 //! UI for the curriculum training tab.
 
 use crate::adversarial_tab::draw_ga_charts;
-use crate::curriculum::{CurriculumConfig, CurriculumState, CurriculumStatus, RunningState};
+use crate::curriculum::{
+    CurriculumConfig, CurriculumState, CurriculumStatus, EvalPoint, RunningState, ValWinProb,
+    ga_stats_text, val_text,
+};
 use crate::data::TrainingPhase;
 use crate::training_tab::draw_round_vlines;
 use crate::ws_client::{CurriculumPhase, WsClient};
@@ -71,8 +74,14 @@ fn draw_controls(ui: &mut Ui, state: &mut CurriculumState, ws_client: Option<&Ws
                 });
             });
             ui.horizontal(|ui: &mut Ui| draw_phase_progress(ui, &run));
+            let latest = state.eval_history.last();
             if run.round.is_some() {
-                ui.horizontal(|ui: &mut Ui| draw_latest_eval(ui, &run, threshold));
+                ui.horizontal(|ui: &mut Ui| draw_latest_eval(ui, &run, latest, threshold));
+            }
+            if latest.is_some() || state.baseline.is_some() {
+                ui.horizontal(|ui: &mut Ui| {
+                    draw_validation(ui, latest, state.baseline.as_ref(), state.n_val_levels)
+                });
             }
         }
         CurriculumStatus::Done {
@@ -175,49 +184,105 @@ fn draw_phase_progress(ui: &mut Ui, run: &RunningState) {
     }
 }
 
-/// The latest evaluation against the threshold, and the round's data size.
-fn draw_latest_eval(ui: &mut Ui, run: &RunningState, threshold: f64) {
-    match (run.last_round_wp, run.last_val_wp) {
-        (Some(round_wp), Some(val_wp)) => {
-            let color = if round_wp >= threshold {
+/// The latest round win probabilities against the threshold, and the round's
+/// data size.
+fn draw_latest_eval(ui: &mut Ui, run: &RunningState, latest: Option<&EvalPoint>, threshold: f64) {
+    // An evaluation of an earlier round still shows until this round's first.
+    match latest {
+        Some(eval) => {
+            let color = if eval.round_wp >= threshold {
                 egui::Color32::GREEN
             } else {
                 ui.visuals().text_color()
             };
-            ui.colored_label(color, format!("Round WP: {round_wp:.3}"));
+            let name = if eval.round_train_wp.is_some() {
+                "Round WP (held out)"
+            } else {
+                "Round WP"
+            };
+            ui.colored_label(color, format!("{name}: {:.3}", eval.round_wp));
             ui.label(format!("/ threshold {threshold:.2}"));
-            ui.separator();
-            ui.strong(format!("Val WP: {val_wp:.3}"));
+            if let Some(train) = eval.round_train_wp {
+                ui.weak(format!("(training levels {train:.3})"));
+            }
         }
-        _ => {
+        None => {
             ui.label(format!("Threshold {threshold:.2}, no evaluation yet this run"));
         }
     }
     ui.separator();
     ui.label(format!(
-        "{} round levels, {} training states",
-        run.n_round_levels, run.n_total_states
+        "{} round levels ({} held out), {} training states",
+        run.n_round_levels, run.n_holdout, run.n_total_states
     ));
 }
 
-/// Validation and round win probability against cumulative epoch.
+/// The latest validation win probability read against the baseline, the
+/// starting model's before any training: the tab's goal metric.
+fn draw_validation(
+    ui: &mut Ui,
+    latest: Option<&EvalPoint>,
+    baseline: Option<&ValWinProb>,
+    n_val_levels: u32,
+) {
+    let nonzero_hover = |val: &ValWinProb| {
+        format!(
+            "{:.3} leaving out the levels the policy cannot win, to compare with numbers \
+             recorded before 2026-12-07",
+            val.mean_nonzero
+        )
+    };
+    if let Some(eval) = latest {
+        ui.strong(format!("Val WP: {}", val_text(&eval.val, n_val_levels)))
+            .on_hover_text(nonzero_hover(&eval.val));
+        if let Some(baseline) = baseline {
+            let delta = eval.val.mean - baseline.mean;
+            let color = if delta >= 0.0 {
+                egui::Color32::GREEN
+            } else {
+                egui::Color32::from_rgb(230, 90, 80)
+            };
+            ui.colored_label(color, format!("{delta:+.3} on baseline"));
+        }
+    }
+    if let Some(baseline) = baseline {
+        if latest.is_some() {
+            ui.separator();
+        }
+        ui.label(format!("Baseline val WP: {}", val_text(baseline, n_val_levels)))
+            .on_hover_text(format!(
+                "The starting model, before any training. {}",
+                nonzero_hover(baseline)
+            ));
+    }
+}
+
+/// Validation and round win probability against cumulative epoch, with the
+/// validation baseline and the threshold.
 fn draw_win_prob_plot(ui: &mut Ui, state: &CurriculumState) {
     if state.eval_history.is_empty() {
         return;
     }
-    ui.label("Mean win probability (validation on real levels is the goal metric)");
-    let val: Vec<[f64; 2]> = state
-        .eval_history
-        .iter()
-        .map(|p| [p.epoch as f64, p.val_wp])
-        .collect();
-    let round: Vec<[f64; 2]> = state
-        .eval_history
-        .iter()
-        .map(|p| [p.epoch as f64, p.round_wp])
-        .collect();
+    ui.label("Mean win probability (validation on real levels, read against its baseline, is the goal metric)");
+    let series = |f: fn(&EvalPoint) -> Option<f64>| -> Vec<[f64; 2]> {
+        state
+            .eval_history
+            .iter()
+            .filter_map(|p| f(p).map(|y| [p.epoch as f64, y]))
+            .collect()
+    };
+    let val = series(|p| Some(p.val.mean));
+    let round = series(|p| Some(p.round_wp));
+    // Empty when no round held levels out: the round series is then one.
+    let round_train = series(|p| p.round_train_wp);
+    let round_name = if round_train.is_empty() {
+        "Round levels (threshold)"
+    } else {
+        "Round, held-out levels (threshold)"
+    };
     let val_color = egui::Color32::from_rgb(80, 200, 120);
     let round_color = egui::Color32::from_rgb(70, 130, 230);
+    let train_color = egui::Color32::from_rgb(150, 150, 200);
 
     Plot::new("curriculum_win_prob")
         .height(220.0)
@@ -227,6 +292,14 @@ fn draw_win_prob_plot(ui: &mut Ui, state: &CurriculumState) {
         .include_y(1.0)
         .legend(Legend::default())
         .show(ui, |plot_ui| {
+            if let Some(baseline) = &state.baseline {
+                plot_ui.hline(
+                    HLine::new(baseline.mean)
+                        .color(val_color)
+                        .style(egui_plot::LineStyle::dashed_dense())
+                        .name("Validation baseline (before training)"),
+                );
+            }
             plot_ui.line(
                 Line::new(PlotPoints::from(val.clone()))
                     .color(val_color)
@@ -237,9 +310,22 @@ fn draw_win_prob_plot(ui: &mut Ui, state: &CurriculumState) {
             plot_ui.line(
                 Line::new(PlotPoints::from(round.clone()))
                     .color(round_color)
-                    .name("Round (this round's GA levels)"),
+                    .name(round_name),
             );
             plot_ui.points(Points::new(PlotPoints::from(round)).color(round_color).radius(2.0_f32));
+            if !round_train.is_empty() {
+                plot_ui.line(
+                    Line::new(PlotPoints::from(round_train.clone()))
+                        .color(train_color)
+                        .style(egui_plot::LineStyle::dotted_dense())
+                        .name("Round, training levels"),
+                );
+                plot_ui.points(
+                    Points::new(PlotPoints::from(round_train))
+                        .color(train_color)
+                        .radius(1.5_f32),
+                );
+            }
             plot_ui.hline(
                 HLine::new(state.threshold)
                     .color(egui::Color32::from_rgb(230, 150, 50))
@@ -266,13 +352,12 @@ fn draw_levels(ui: &mut Ui, state: &mut CurriculumState) -> Option<Level> {
             .selected_text(state.rounds[selected].label())
             .show_ui(ui, |ui| {
                 for (i, r) in state.rounds.iter().enumerate() {
-                    ui.selectable_value(
-                        &mut selected,
-                        i,
-                        format!("{} ({} levels)", r.label(), r.levels.len()),
-                    );
+                    ui.selectable_value(&mut selected, i, r.summary());
                 }
             });
+        if let Some(stats) = &state.rounds[selected].ga_stats {
+            ui.label(ga_stats_text(stats));
+        }
         if let Some(path) = &state.rounds[selected].levels_path {
             ui.label(egui::RichText::new(path).weak());
         }

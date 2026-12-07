@@ -5,7 +5,7 @@
 //! start/stop commands and keeps what its events report.
 
 use crate::data::TrainingPhase;
-use crate::ws_client::{CurriculumEvent, CurriculumPhase, WsClient};
+use crate::ws_client::{CurriculumEvent, CurriculumPhase, GaStats, WsClient};
 use mummymaze::event_types::TrainingEvent;
 use mummymaze::parse::Level;
 use mummymaze::solver;
@@ -160,13 +160,13 @@ pub struct RunningState {
     /// `None` while the server loads the dataset and model.
     pub phase: Option<CurriculumPhase>,
     pub n_round_levels: u32,
+    /// Of the round's levels, how many are held out of its training.
+    pub n_holdout: u32,
     pub n_total_states: u64,
     // Evaluations
     /// Evaluations done in the current round, and the cap on them.
     pub evals_in_round: u32,
     pub max_evals: u32,
-    pub last_round_wp: Option<f64>,
-    pub last_val_wp: Option<f64>,
     // Training, from training events
     pub step: u32,
     pub steps_in_epoch: u32,
@@ -190,11 +190,10 @@ impl RunningState {
             n_rounds: config.n_rounds,
             phase: None,
             n_round_levels: 0,
+            n_holdout: 0,
             n_total_states: 0,
             evals_in_round: 0,
             max_evals: config.max_epochs_per_round,
-            last_round_wp: None,
-            last_val_wp: None,
             step: 0,
             steps_in_epoch: 0,
             loss: 0.0,
@@ -222,12 +221,30 @@ pub enum CurriculumStatus {
     Error(String),
 }
 
+/// Mean policy win prob on the real validation levels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ValWinProb {
+    /// Counting a level the policy cannot win as 0: the goal metric.
+    pub mean: f64,
+    /// Leaving such levels out, to compare with numbers recorded before
+    /// 2026-12-07.
+    pub mean_nonzero: f64,
+    /// Levels the policy cannot win.
+    pub n_zero: u32,
+}
+
 /// One evaluation: the points of the win-probability plot.
+#[derive(Clone, Debug)]
 pub struct EvalPoint {
     /// Cumulative epochs trained this run.
     pub epoch: u32,
+    /// The threshold metric: on the round's held-out levels, or on its
+    /// training levels when none are held out.
     pub round_wp: f64,
-    pub val_wp: f64,
+    /// On the round's training levels; `None` when none are held out, as it
+    /// is then `round_wp`.
+    pub round_train_wp: Option<f64>,
+    pub val: ValWinProb,
 }
 
 /// The levels a GA made: the initial levels, or those made at a round's end.
@@ -238,6 +255,8 @@ pub struct GeneratedRound {
     /// BFS solution length of each level.
     pub bfs_moves: Vec<Option<u32>>,
     pub levels_path: Option<String>,
+    /// Median solution length and state count; `None` for random levels.
+    pub ga_stats: Option<GaStats>,
 }
 
 impl GeneratedRound {
@@ -247,6 +266,33 @@ impl GeneratedRound {
             Some(r) => format!("Round {r}"),
         }
     }
+
+    /// The label, level count and GA medians, for the round picker.
+    pub fn summary(&self) -> String {
+        let mut text = format!("{} ({} levels", self.label(), self.levels.len());
+        if let Some(stats) = &self.ga_stats {
+            text.push_str(&format!(", {}", ga_stats_text(stats)));
+        }
+        text.push(')');
+        text
+    }
+}
+
+/// "median 12 moves, 80 states"
+pub fn ga_stats_text(stats: &GaStats) -> String {
+    format!(
+        "median {} moves, {} states",
+        stats.bfs_moves_median, stats.n_states_median
+    )
+}
+
+/// "0.810 (8 of 176 unwinnable)"; the total is left out while unknown (0).
+pub fn val_text(val: &ValWinProb, n_val_levels: u32) -> String {
+    if n_val_levels > 0 {
+        format!("{:.3} ({} of {n_val_levels} unwinnable)", val.mean, val.n_zero)
+    } else {
+        format!("{:.3} ({} unwinnable)", val.mean, val.n_zero)
+    }
 }
 
 pub struct CurriculumState {
@@ -255,6 +301,11 @@ pub struct CurriculumState {
     pub status: CurriculumStatus,
     /// The threshold of the running (or last) run, for the plot.
     pub threshold: f64,
+    /// The starting model on the validation levels, before any training:
+    /// what every later validation number is read against.
+    pub baseline: Option<ValWinProb>,
+    /// Number of real validation levels; 0 until the run reports it.
+    pub n_val_levels: u32,
     pub eval_history: Vec<EvalPoint>,
     /// Cumulative epoch at which each round started, for the plot.
     pub round_boundaries: Vec<usize>,
@@ -274,6 +325,8 @@ impl CurriculumState {
             show_config: false,
             status: CurriculumStatus::Idle,
             threshold: 0.0,
+            baseline: None,
+            n_val_levels: 0,
             eval_history: Vec::new(),
             round_boundaries: Vec::new(),
             ga_history: Vec::new(),
@@ -293,6 +346,8 @@ impl CurriculumState {
                 return;
             }
         };
+        self.baseline = None;
+        self.n_val_levels = 0;
         self.eval_history.clear();
         self.round_boundaries.clear();
         self.ga_history.clear();
@@ -388,17 +443,39 @@ impl CurriculumState {
                 levels,
                 levels_path,
                 n_val_levels,
+                n_holdout,
+                ga_stats,
             } => {
+                self.n_val_levels = n_val_levels;
                 self.logs.push(format!(
-                    "Curriculum: {} initial levels ({source}); validating on {n_val_levels} real levels",
-                    levels.len()
+                    "Curriculum: {} initial levels ({source}{}), {n_holdout} held out; \
+                     validating on {n_val_levels} real levels",
+                    levels.len(),
+                    ga_stats.map_or(String::new(), |s| format!(", {}", ga_stats_text(&s)))
                 ));
-                self.push_round(None, &levels, levels_path);
+                self.push_round(None, &levels, levels_path, ga_stats);
+            }
+            CurriculumEvent::Baseline {
+                val_mean_win_prob,
+                val_mean_win_prob_nonzero,
+                n_val_zero,
+            } => {
+                let val = ValWinProb {
+                    mean: val_mean_win_prob,
+                    mean_nonzero: val_mean_win_prob_nonzero,
+                    n_zero: n_val_zero,
+                };
+                self.logs.push(format!(
+                    "Curriculum baseline, before training: val {}",
+                    val_text(&val, self.n_val_levels)
+                ));
+                self.baseline = Some(val);
             }
             CurriculumEvent::RoundStart {
                 round,
                 n_rounds,
                 n_round_levels,
+                n_holdout,
                 n_total_states,
             } => {
                 self.round_boundaries.push(self.epochs_done as usize);
@@ -406,11 +483,13 @@ impl CurriculumState {
                     run.round = Some(round);
                     run.n_rounds = n_rounds;
                     run.n_round_levels = n_round_levels;
+                    run.n_holdout = n_holdout;
                     run.n_total_states = n_total_states;
                     run.evals_in_round = 0;
                 }
                 self.logs.push(format!(
-                    "Curriculum round {round}/{}: {n_round_levels} new levels, {n_total_states} training states",
+                    "Curriculum round {round}/{}: {n_round_levels} new levels ({n_holdout} held out), \
+                     {n_total_states} training states",
                     n_rounds.saturating_sub(1)
                 ));
             }
@@ -418,21 +497,31 @@ impl CurriculumState {
                 epoch_in_round,
                 epoch,
                 round_mean_win_prob,
+                round_train_win_prob,
                 val_mean_win_prob,
+                val_mean_win_prob_nonzero,
+                n_val_zero,
                 win_prob_threshold,
                 ..
             } => {
                 self.epochs_done = epoch;
                 self.threshold = win_prob_threshold;
+                let held_out = match &self.status {
+                    CurriculumStatus::Running(run) => run.n_holdout > 0,
+                    _ => true,
+                };
                 self.eval_history.push(EvalPoint {
                     epoch,
                     round_wp: round_mean_win_prob,
-                    val_wp: val_mean_win_prob,
+                    round_train_wp: held_out.then_some(round_train_win_prob),
+                    val: ValWinProb {
+                        mean: val_mean_win_prob,
+                        mean_nonzero: val_mean_win_prob_nonzero,
+                        n_zero: n_val_zero,
+                    },
                 });
                 if let CurriculumStatus::Running(run) = &mut self.status {
                     run.evals_in_round = epoch_in_round + 1;
-                    run.last_round_wp = Some(round_mean_win_prob);
-                    run.last_val_wp = Some(val_mean_win_prob);
                 }
             }
             CurriculumEvent::RoundEnd {
@@ -442,6 +531,7 @@ impl CurriculumState {
                 timings,
                 threshold_reached,
                 epochs_in_round,
+                ga_stats,
             } => {
                 let timing: Vec<String> = timings
                     .iter()
@@ -449,13 +539,14 @@ impl CurriculumState {
                     .map(|(k, v)| format!("{k}={v:.1}s"))
                     .collect();
                 self.logs.push(format!(
-                    "Curriculum round {round} done after {epochs_in_round} evals ({}), {} GA levels. {}",
+                    "Curriculum round {round} done after {epochs_in_round} evals ({}), {} GA levels{}. {}",
                     if threshold_reached { "threshold reached" } else { "epoch cap" },
                     levels.len(),
+                    ga_stats.map_or(String::new(), |s| format!(" ({})", ga_stats_text(&s))),
                     timing.join(" | ")
                 ));
                 if !levels.is_empty() {
-                    self.push_round(Some(round), &levels, levels_path);
+                    self.push_round(Some(round), &levels, levels_path, ga_stats);
                 }
             }
             CurriculumEvent::Done {
@@ -479,7 +570,13 @@ impl CurriculumState {
     }
 
     /// Keep a GA's levels, and select them if the user is following the latest.
-    fn push_round(&mut self, round: Option<u32>, levels: &[String], levels_path: Option<String>) {
+    fn push_round(
+        &mut self,
+        round: Option<u32>,
+        levels: &[String],
+        levels_path: Option<String>,
+        ga_stats: Option<GaStats>,
+    ) {
         let parsed: Vec<Level> = levels
             .iter()
             .filter_map(|s| serde_json::from_str(s).ok())
@@ -501,6 +598,7 @@ impl CurriculumState {
             levels: parsed,
             bfs_moves,
             levels_path,
+            ga_stats,
         });
         if follow {
             self.selected_round = Some(self.rounds.len() - 1);
@@ -548,6 +646,8 @@ impl CurriculumState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ws_client::ServerEvent;
+    use crate::ws_client::tests::{SERVER_MESSAGES, assert_close, dispatch};
 
     #[test]
     fn utc_timestamp_formats_known_instants() {
@@ -598,39 +698,103 @@ mod tests {
         assert_eq!(json["dihedral_augment"], false);
     }
 
-    #[test]
-    fn a_runs_events_fill_the_tab() {
-        use crate::ws_client::{ServerEvent, tests::{SERVER_MESSAGES, dispatch}};
+    /// A running tab's state after the captured messages `lines` of
+    /// `SERVER_MESSAGES`.
+    fn replay(lines: std::ops::Range<usize>) -> CurriculumState {
         let mut state = CurriculumState::new();
         state.status = CurriculumStatus::Running(RunningState::new(&state.config));
-        // The first 11 messages are one run from scratch, through its `done`.
         let events: Vec<CurriculumEvent> = SERVER_MESSAGES
             .lines()
-            .take(11)
+            .skip(lines.start)
+            .take(lines.len())
             .map(|line| match dispatch(line) {
                 Some(ServerEvent::Curriculum(ev)) => ev,
                 other => panic!("{other:?}"),
             })
             .collect();
         assert!(state.handle_events(events));
+        state
+    }
+
+    #[test]
+    fn a_runs_events_fill_the_tab() {
+        // The first 17 messages are one run from scratch, through its `done`.
+        let mut state = replay(0..17);
 
         assert!(matches!(
             state.status,
             CurriculumStatus::Done { stopped: false, rounds_completed: 2 }
         ));
-        assert_eq!(state.eval_history.len(), 1);
-        assert_eq!(state.eval_history[0].epoch, 1);
+        assert_eq!(state.n_val_levels, 176);
+        let baseline = state.baseline.unwrap();
+        assert_close(baseline.mean, 0.024680767270597478);
+        assert_close(baseline.mean_nonzero, 0.02585604190253069);
+        assert_eq!(baseline.n_zero, 8);
+        let epochs: Vec<u32> = state.eval_history.iter().map(|p| p.epoch).collect();
+        assert_eq!(epochs, [1, 2]);
+        // Both rounds held levels out, so both round series have points.
+        let first = &state.eval_history[0];
+        assert_close(first.round_wp, 0.6590000288367354);
+        assert_close(first.round_train_wp.unwrap(), 0.168418060019391);
+        assert_close(first.val.mean, 0.030633293490079986);
+        assert_eq!(first.val.n_zero, 8);
+        assert_close(state.eval_history[1].round_train_wp.unwrap(), 0.031855266068353164);
         assert_eq!(state.threshold, 0.8);
-        assert_eq!(state.round_boundaries, [0]);
-        assert_eq!(state.ga_history.len(), 1);
+        assert_eq!(state.round_boundaries, [0, 1]);
+        assert_eq!(state.ga_history.len(), 2);
         // The initial levels and round 0's; the last round makes none.
         let labels: Vec<String> = state.rounds.iter().map(|r| r.label()).collect();
         assert_eq!(labels, ["Initial", "Round 0"]);
+        assert_eq!(state.rounds[0].ga_stats, None);
+        assert_eq!(state.rounds[1].summary(), "Round 0 (1 levels, median 5 moves, 39 states)");
         assert_eq!(state.rounds[1].levels.len(), 1);
         assert_eq!(state.rounds[1].bfs_moves.len(), 1);
         assert_eq!(state.selected_round, Some(1));
-        assert!(!state.take_logs().is_empty());
+        let logs = state.take_logs();
+        assert!(logs.iter().any(|l| l.contains("baseline") && l.contains("8 of 176 unwinnable")));
+        assert!(logs.iter().any(|l| l.contains("round 0 done") && l.contains("median 5 moves")));
         assert!(state.take_logs().is_empty());
+    }
+
+    #[test]
+    fn a_resumed_runs_initial_ga_fills_the_tab() {
+        // Messages 17 to 22: a run from a checkpoint, stopped after its baseline.
+        let state = replay(17..23);
+        assert!(matches!(
+            state.status,
+            CurriculumStatus::Done { stopped: true, rounds_completed: 0 }
+        ));
+        assert_eq!(state.baseline.map(|b| b.n_zero), Some(8));
+        assert!(state.eval_history.is_empty());
+        assert_eq!(state.rounds.len(), 1);
+        assert_eq!(state.rounds[0].summary(), "Initial (1 levels, median 6 moves, 39 states)");
+    }
+
+    #[test]
+    fn a_round_with_nothing_held_out_has_one_round_series() {
+        let mut state = CurriculumState::new();
+        state.status = CurriculumStatus::Running(RunningState::new(&state.config));
+        let eval = |epoch| CurriculumEvent::Eval {
+            round: 0,
+            epoch_in_round: epoch - 1,
+            epoch,
+            round_mean_win_prob: 0.5,
+            round_train_win_prob: 0.5,
+            val_mean_win_prob: 0.7,
+            val_mean_win_prob_nonzero: 0.75,
+            n_val_zero: 3,
+            win_prob_threshold: 0.8,
+        };
+        let start = |n_holdout| CurriculumEvent::RoundStart {
+            round: 0,
+            n_rounds: 2,
+            n_round_levels: 4,
+            n_holdout,
+            n_total_states: 100,
+        };
+        state.handle_events(vec![start(0), eval(1), start(1), eval(2)]);
+        let train: Vec<Option<f64>> = state.eval_history.iter().map(|p| p.round_train_wp).collect();
+        assert_eq!(train, [None, Some(0.5)]);
     }
 
     #[test]
