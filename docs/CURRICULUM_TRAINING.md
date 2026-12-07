@@ -47,7 +47,7 @@ The goal metric is `curriculum/val_mean_win_prob` in wandb: mean win probability
 - **Constant learning rate.** The dataset size changes each round, so a cosine schedule doesn't apply.
 - **Accumulate levels.** The model trains on all past rounds, to prevent forgetting.
 - **Threshold on the current round only.** It measures mastery of the new levels, not overall performance.
-- **Batched GA inference.** A temporary `LevelBank` plus a chunked observation and network forward across all populations.
+- **Batched GA inference, compiled once.** Every level's states are concatenated and run through one jitted observation-plus-forward in chunks of a fixed size, over levels stacked to a power-of-2 count, so the shapes never change and nothing recompiles between generations.
 
 ### Code
 - `experiments/curriculum_gs6.py` is the experiment script; its flags are the knobs
@@ -104,3 +104,4 @@ The run was stopped during round 3's GA phase, 51 minutes in. Validation held at
 - 2026-03-28: Constant learning rate. A cosine schedule assumes a fixed number of steps, and the dataset grows every round.
 - 2026-03-28: The threshold moved from the real validation set to the current round's GA levels. In run 1 the real-level threshold of 0.90 was never met, so every round ran to its epoch cap while validation fell.
 - 2026-03-28: One GA with a large population was replaced by many small independent GAs, keeping the best of each. A converged population yields near-clones that all exploit the same weakness.
+- 2026-12-06: The GA's policy forward is jitted with padded, fixed shapes. Unjitted, JAX recompiled the network for each generation's odd-sized last chunk: 24 to 28 s a generation at run 2's settings, against 0.75 s now (20 generations in 16 s, one seed of timing on the desktop). Policy win probabilities moved by up to 0.003 on 11 of 1,024 random levels against the old path, mean 0.00004. That is float32 round-off, not a change in what is computed: the old batched path and the per-level path differ from each other by as much on the same levels, whose logits span -70 to 140. A run's GA therefore selects slightly different levels than it would have before, and a win probability is good to about two decimal places.

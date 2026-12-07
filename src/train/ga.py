@@ -10,25 +10,24 @@ Python handles orchestration, selection, archive, and neural net inference.
 
 from __future__ import annotations
 
+import functools
 import math
 import random
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
+import jax
 import jax.numpy as jnp
 import mummymaze_rust
 import numpy as np
+from jaxtyping import Array, Float, Int
 from scipy.special import softmax as scipy_softmax
 
 from src.env.level_load import exit_cell
+from src.env.obs import observe
 from src.env.types import LevelData
 from src.train.wire import next_power_of_2, state_tuples_to_env_states
-
-if TYPE_CHECKING:
-  from collections.abc import Callable
-
-  from src.env.level_bank import LevelBank
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +219,30 @@ def compute_policy_win_probs(
   return [math.log10(wp) if wp > 0 else float("-inf") for wp in win_probs]
 
 
+@functools.cache
+def _policy_logits_fn(grid_size: int) -> Callable[..., Float[Array, "B 5"]]:
+  """Jitted observation + forward for a chunk of states from stacked levels.
+
+  One function per grid_size, compiled once per model structure and set of
+  array shapes. Callers keep the shapes fixed by padding, so one GA compiles
+  it once: a new shape costs a full recompile, which is most of an unpadded
+  generation.
+  """
+
+  def policy_logits(
+    model: object,
+    levels: LevelData,
+    state_tuples: Int[Array, "B 12"],
+    level_idx: Int[Array, "B"],
+  ) -> Float[Array, "B 5"]:
+    level_data = jax.tree.map(lambda a: a[level_idx], levels)
+    env_states = state_tuples_to_env_states(state_tuples)
+    obs = jax.vmap(lambda ld, es: observe(grid_size, ld, es))(level_data, env_states)
+    return jax.vmap(model)(obs)
+
+  return jax.jit(policy_logits)
+
+
 def compute_policy_win_probs_batched(
   levels: list[mummymaze_rust.Level],
   model: object,
@@ -229,14 +252,10 @@ def compute_policy_win_probs_batched(
 ) -> list[float]:
   """Compute policy win probability with batched inference across all levels.
 
-  Builds a temporary LevelBank, concatenates all state tuples, then runs
-  obs + NN forward in fixed-size chunks (no per-level calls). Rust Markov
-  solve runs in parallel across levels.
+  Concatenates every level's state tuples and runs obs + NN forward in
+  chunks of exactly `batch_size`, the last one padded, over levels stacked
+  to a power-of-2 count. Rust Markov solve runs in parallel across levels.
   """
-  import jax
-
-  from src.train.dataset import make_batch_obs
-
   if not levels:
     return []
 
@@ -262,22 +281,30 @@ def compute_policy_win_probs_batched(
     return []
 
   flat_states = np.concatenate(all_states, axis=0)
-  flat_level_idx = jnp.array(np.concatenate(all_level_idx, axis=0))
-  flat_tuples = jnp.array(flat_states)
+  flat_level_idx = np.concatenate(all_level_idx, axis=0)
   total = flat_states.shape[0]
 
-  # Build temporary LevelBank from GA levels
-  bank = _build_temp_bank(levels, grid_size)
+  # Pad the states to whole chunks. Padding rows are state 0 of level 0,
+  # and their logits are dropped.
+  pad = -total % batch_size
+  padded_states = np.concatenate([flat_states, np.zeros((pad, 12), dtype=np.int32)])
+  padded_level_idx = np.concatenate([flat_level_idx, np.zeros(pad, dtype=np.int32)])
 
-  # Obs + NN forward in chunks (obs computed on-the-fly, not materialized)
-  jit_obs_fwd = jax.jit(lambda t, li: make_batch_obs(grid_size, bank, t, li))
+  stacked = _stack_level_data(levels)
+  policy_logits = _policy_logits_fn(grid_size)
+
   logits_parts: list[np.ndarray] = []
-  for start in range(0, total, batch_size):
-    end = min(start + batch_size, total)
-    obs = jit_obs_fwd(flat_tuples[start:end], flat_level_idx[start:end])
-    logits_parts.append(np.array(jax.vmap(model)(obs)))
+  for start in range(0, total + pad, batch_size):
+    end = start + batch_size
+    logits = policy_logits(
+      model,
+      stacked,
+      jnp.asarray(padded_states[start:end]),
+      jnp.asarray(padded_level_idx[start:end]),
+    )
+    logits_parts.append(np.array(logits))
 
-  flat_logits = np.concatenate(logits_parts, axis=0)
+  flat_logits = np.concatenate(logits_parts, axis=0)[:total]
   flat_probs = scipy_softmax(flat_logits, axis=-1).astype(np.float32)
 
   # Batch Markov solve (rayon-parallel in Rust)
@@ -288,45 +315,23 @@ def compute_policy_win_probs_batched(
   return [math.log10(wp) if wp > 0 else float("-inf") for wp in win_probs]
 
 
-def _build_temp_bank(
-  levels: list[mummymaze_rust.Level],
-  grid_size: int,
-) -> LevelBank:
-  """Build a temporary LevelBank from Rust levels (for obs computation)."""
-  from src.env.level_bank import LevelBank
+def _stack_level_data(levels: list[mummymaze_rust.Level]) -> LevelData:
+  """Stack Rust levels into one batched LevelData, for obs computation.
+
+  The level count is padded to a power of 2 with all-zero levels, so that
+  a GA whose population varies a little each generation keeps one shape.
+  """
   from src.train.augment import _level_to_bank_arrays
 
   arrays = [_level_to_bank_arrays(lev) for lev in levels]
-  n = len(arrays)
+  n_pad = next_power_of_2(len(arrays)) - len(arrays)
 
-  fields_nd = [
-    "h_walls_base",
-    "v_walls_base",
-    "trap_pos",
-    "trap_active",
-    "key_pos",
-    "exit_cell",
-    "initial_player",
-    "initial_mummy_pos",
-    "initial_mummy_alive",
-    "initial_scorpion_pos",
-    "initial_scorpion_alive",
-  ]
-  fields_1d = ["is_red", "has_key_gate", "gate_row", "gate_col"]
+  def stack(name: str) -> jax.Array:
+    col = np.stack([np.asarray(a[name]) for a in arrays])
+    padding = np.zeros((n_pad, *col.shape[1:]), dtype=col.dtype)
+    return jnp.asarray(np.concatenate([col, padding]))
 
-  stacked = {}
-  for f in fields_nd:
-    stacked[f] = jnp.array(np.stack([a[f] for a in arrays]))
-  for f in fields_1d:
-    stacked[f] = jnp.array(np.array([a[f] for a in arrays]))
-
-  return LevelBank(
-    grid_size=grid_size,
-    n_levels=n,
-    **stacked,
-    train_indices=jnp.arange(n, dtype=jnp.int32),
-    val_indices=jnp.zeros(0, dtype=jnp.int32),
-  )
+  return LevelData(**{name: stack(name) for name in arrays[0]})
 
 
 # ---------------------------------------------------------------------------
