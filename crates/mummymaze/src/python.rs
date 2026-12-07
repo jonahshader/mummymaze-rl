@@ -951,52 +951,56 @@ fn replay_actions(py: Python<'_>, level: &PyLevel, actions: Vec<u32>) -> PyResul
 /// Generate random solvable levels.
 ///
 /// Each level has random walls, random entity placement, and is guaranteed
-/// BFS-solvable. Entity composition is controlled by spawn probabilities.
+/// BFS-solvable. Entity composition is controlled by spawn probabilities,
+/// drawn once per level so that the solvability filter does not skew it.
+///
+/// Every probability left as None takes the real levels' rate for the grid
+/// size (`RandomLevelConfig::for_grid_size` in `ga/random_level.rs`).
 ///
 /// Args:
 ///     count: Number of solvable levels to generate.
 ///     grid_size: Grid size (6, 8, or 10).
 ///     seed: RNG seed for reproducibility.
-///     wall_density: Probability each interior wall exists (default 0.3).
-///     mummy2_prob: Probability of a second mummy (default 0.3).
-///     scorpion_prob: Probability of a scorpion (default 0.2).
-///     trap1_prob: Probability of 1 trap (default 0.15).
-///     trap2_prob: Probability of 2nd trap, given 1st exists (default 0.3).
-///     gate_prob: Probability of a gate+key pair (default 0.15).
-///     flip_prob: Probability of red mummies (default 0.5).
+///     wall_density: Probability each interior wall exists.
+///     mummy2_prob: Probability of a second mummy.
+///     scorpion_prob: Probability of a scorpion.
+///     trap1_prob: Probability of at least one trap.
+///     trap2_prob: Probability of a second trap, given a first.
+///     gate_prob: Probability of a gate+key pair.
+///     flip_prob: Probability of red mummies.
 ///
 /// Returns a list of `count` solvable Level objects.
 #[pyfunction]
-#[pyo3(signature = (count, grid_size=6, seed=0, wall_density=0.3,
-                    mummy2_prob=0.3, scorpion_prob=0.2, trap1_prob=0.15,
-                    trap2_prob=0.3, gate_prob=0.15, flip_prob=0.5))]
+#[pyo3(signature = (count, grid_size=6, seed=0, wall_density=None,
+                    mummy2_prob=None, scorpion_prob=None, trap1_prob=None,
+                    trap2_prob=None, gate_prob=None, flip_prob=None))]
 fn generate_random_solvable(
     py: Python<'_>,
     count: usize,
     grid_size: i32,
     seed: u64,
-    wall_density: f64,
-    mummy2_prob: f64,
-    scorpion_prob: f64,
-    trap1_prob: f64,
-    trap2_prob: f64,
-    gate_prob: f64,
-    flip_prob: f64,
+    wall_density: Option<f64>,
+    mummy2_prob: Option<f64>,
+    scorpion_prob: Option<f64>,
+    trap1_prob: Option<f64>,
+    trap2_prob: Option<f64>,
+    gate_prob: Option<f64>,
+    flip_prob: Option<f64>,
 ) -> PyResult<Vec<PyLevel>> {
     use crate::ga::random_level::{generate_random_solvable as gen_level, RandomLevelConfig};
     use rand::SeedableRng;
     use rayon::prelude::*;
 
+    let prior = RandomLevelConfig::for_grid_size(grid_size);
     let config = RandomLevelConfig {
-        grid_size,
-        wall_density,
-        mummy2_prob,
-        scorpion_prob,
-        trap1_prob,
-        trap2_prob,
-        gate_prob,
-        flip_prob,
-        max_attempts: 1000,
+        wall_density: wall_density.unwrap_or(prior.wall_density),
+        mummy2_prob: mummy2_prob.unwrap_or(prior.mummy2_prob),
+        scorpion_prob: scorpion_prob.unwrap_or(prior.scorpion_prob),
+        trap1_prob: trap1_prob.unwrap_or(prior.trap1_prob),
+        trap2_prob: trap2_prob.unwrap_or(prior.trap2_prob),
+        gate_prob: gate_prob.unwrap_or(prior.gate_prob),
+        flip_prob: flip_prob.unwrap_or(prior.flip_prob),
+        ..prior
     };
 
     let results: Vec<Option<Level>> = py.allow_threads(|| {

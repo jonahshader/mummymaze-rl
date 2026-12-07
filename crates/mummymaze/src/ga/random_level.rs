@@ -33,32 +33,97 @@ pub struct RandomLevelConfig {
     pub max_attempts: usize,
 }
 
-impl Default for RandomLevelConfig {
-    fn default() -> Self {
+impl RandomLevelConfig {
+    /// Priors matching the real levels (`mazes/*.dat`) of one grid size.
+    ///
+    /// Rates are those of the real levels deduplicated under dihedral symmetry
+    /// (`canonical_fingerprint`), measured 2026-12-07. `wall_density` is the mean
+    /// of the horizontal and vertical interior wall densities; `trap1_prob` is the
+    /// rate of levels with at least one trap, and `trap2_prob` the rate of two
+    /// traps among those.
+    ///
+    /// | grid | walls h / v   | mummy2 | scorpion | >=1 trap | 2 traps | gate  | red   |
+    /// |------|---------------|--------|----------|----------|---------|-------|-------|
+    /// | 6    | 0.235 / 0.249 | 0.299  | 0.281    | 0.537    | 0.100   | 0.424 | 0.264 |
+    /// | 8    | 0.242 / 0.244 | 0.386  | 0.330    | 0.625    | 0.121   | 0.430 | 0.345 |
+    /// | 10   | 0.211 / 0.210 | 0.330  | 0.373    | 0.631    | 0.164   | 0.460 | 0.341 |
+    ///
+    /// `generate_random_solvable` draws the composition once and retries only the
+    /// layout, so the solvability filter does not skew these rates: the levels it
+    /// returns are within 0.012 of every column (measured 2026-12-07 on 5,000 gs=6
+    /// and 2,000 each gs=8 and gs=10 levels, `tests::report_returned_rates`).
+    ///
+    /// Grid sizes other than 6, 8 and 10 get the gs=10 priors.
+    pub fn for_grid_size(grid_size: i32) -> Self {
+        let (wall_density, mummy2_prob, scorpion_prob, trap1_prob, two_traps, gate_prob, flip_prob) =
+            match grid_size {
+                6 => (0.242, 0.299, 0.281, 0.537, 0.100, 0.424, 0.264),
+                8 => (0.243, 0.386, 0.330, 0.625, 0.121, 0.430, 0.345),
+                _ => (0.2105, 0.330, 0.373, 0.631, 0.164, 0.460, 0.341),
+            };
         Self {
-            grid_size: 6,
-            wall_density: 0.3,
-            mummy2_prob: 0.3,
-            scorpion_prob: 0.2,
-            trap1_prob: 0.15,
-            trap2_prob: 0.3,
-            gate_prob: 0.15,
-            flip_prob: 0.5,
+            grid_size,
+            wall_density,
+            mummy2_prob,
+            scorpion_prob,
+            trap1_prob,
+            trap2_prob: two_traps / trap1_prob,
+            gate_prob,
+            flip_prob,
             max_attempts: 1000,
         }
     }
 }
 
+impl Default for RandomLevelConfig {
+    fn default() -> Self {
+        Self::for_grid_size(6)
+    }
+}
+
+/// Which entities a level has, drawn once per returned level.
+#[derive(Debug, Clone, Copy)]
+struct Composition {
+    flip: bool,
+    mummy2: bool,
+    scorpion: bool,
+    trap_count: i32,
+    gate: bool,
+}
+
+impl Composition {
+    fn sample(rng: &mut impl Rng, config: &RandomLevelConfig) -> Self {
+        let flip = rng.random_bool(config.flip_prob);
+        let mummy2 = rng.random_bool(config.mummy2_prob);
+        let scorpion = rng.random_bool(config.scorpion_prob);
+        let trap_count = if rng.random_bool(config.trap1_prob) {
+            if rng.random_bool(config.trap2_prob) { 2 } else { 1 }
+        } else {
+            0
+        };
+        let gate = rng.random_bool(config.gate_prob);
+        Self { flip, mummy2, scorpion, trap_count, gate }
+    }
+}
+
 /// Generate a single random solvable level.
 ///
-/// Retries up to `config.max_attempts` times until BFS finds a solution.
-/// Returns `None` if no solvable level is found within the attempt limit.
+/// The entity composition (second mummy, scorpion, traps, gate, red) is drawn
+/// once from the config's probabilities, and only the walls, exit and positions
+/// are redrawn until BFS finds a solution. Redrawing the composition too would
+/// let the solvability filter skew it: solvable candidates have a second mummy
+/// about 0.11 less often than the prior at every grid size, and a scorpion
+/// 0.02 to 0.04 less often (measured 2026-12-07, `tests::report_returned_rates`).
+///
+/// Retries up to `config.max_attempts` times. Returns `None` if no solvable
+/// level is found within the attempt limit.
 pub fn generate_random_solvable(
     rng: &mut impl Rng,
     config: &RandomLevelConfig,
 ) -> Option<Level> {
+    let comp = Composition::sample(rng, config);
     for _ in 0..config.max_attempts {
-        let level = generate_random_level(rng, config);
+        let level = generate_random_level(rng, config, comp);
         let result = solver::solve(&level);
         if result.moves.is_some() {
             return Some(level);
@@ -67,10 +132,10 @@ pub fn generate_random_solvable(
     None
 }
 
-/// Generate a single random level (may or may not be solvable).
-fn generate_random_level(rng: &mut impl Rng, config: &RandomLevelConfig) -> Level {
+/// Generate a single random level of a given composition (may or may not be solvable).
+fn generate_random_level(rng: &mut impl Rng, config: &RandomLevelConfig, comp: Composition) -> Level {
     let n = config.grid_size;
-    let flip = rng.random_bool(config.flip_prob);
+    let flip = comp.flip;
 
     // --- Walls ---
     let mut walls = [0u32; MAX_GRID * MAX_GRID];
@@ -156,7 +221,7 @@ fn generate_random_level(rng: &mut impl Rng, config: &RandomLevelConfig) -> Leve
     let mummy1 = find_unoccupied_cell(n, &occupied, rng).unwrap_or((n - 1, n - 1));
     occupied.insert(mummy1);
 
-    let (m2r, m2c, has_mummy2) = if rng.random_bool(config.mummy2_prob) {
+    let (m2r, m2c, has_mummy2) = if comp.mummy2 {
         if let Some(pos) = find_unoccupied_cell(n, &occupied, rng) {
             occupied.insert(pos);
             (pos.0, pos.1, true)
@@ -167,7 +232,7 @@ fn generate_random_level(rng: &mut impl Rng, config: &RandomLevelConfig) -> Leve
         (99, 99, false)
     };
 
-    let (sr, sc, has_scorpion) = if rng.random_bool(config.scorpion_prob) {
+    let (sr, sc, has_scorpion) = if comp.scorpion {
         if let Some(pos) = find_unoccupied_cell(n, &occupied, rng) {
             occupied.insert(pos);
             (pos.0, pos.1, true)
@@ -179,7 +244,7 @@ fn generate_random_level(rng: &mut impl Rng, config: &RandomLevelConfig) -> Leve
     };
 
     let mut trap_count = 0;
-    let (t1r, t1c) = if rng.random_bool(config.trap1_prob) {
+    let (t1r, t1c) = if comp.trap_count >= 1 {
         if let Some(pos) = find_unoccupied_cell(n, &occupied, rng) {
             occupied.insert(pos);
             trap_count = 1;
@@ -191,7 +256,7 @@ fn generate_random_level(rng: &mut impl Rng, config: &RandomLevelConfig) -> Leve
         (99, 99)
     };
 
-    let (t2r, t2c) = if trap_count == 1 && rng.random_bool(config.trap2_prob) {
+    let (t2r, t2c) = if trap_count == 1 && comp.trap_count >= 2 {
         if let Some(pos) = find_unoccupied_cell(n, &occupied, rng) {
             occupied.insert(pos);
             trap_count = 2;
@@ -203,7 +268,7 @@ fn generate_random_level(rng: &mut impl Rng, config: &RandomLevelConfig) -> Leve
         (99, 99)
     };
 
-    let (gr, gc, kr, kc, has_gate) = if rng.random_bool(config.gate_prob) {
+    let (gr, gc, kr, kc, has_gate) = if comp.gate {
         // Gate must not be on rightmost column (east edge would point off-grid)
         let gate_pos = find_unoccupied_cell(n - 1, &occupied, rng);
         if let Some(gp) = gate_pos {
@@ -255,4 +320,95 @@ fn generate_random_level(rng: &mut impl Rng, config: &RandomLevelConfig) -> Leve
     }
 
     level
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use rayon::prelude::*;
+
+    /// Rates of a set of levels, in the columns of `for_grid_size`'s table:
+    /// h walls, v walls, mummy2, scorpion, >=1 trap, 2 traps, gate, red.
+    fn rates(levels: &[Level]) -> [f64; 8] {
+        let mut sums = [0.0; 8];
+        for l in levels {
+            let n = l.grid_size as usize;
+            let (h, v) = l.to_edges();
+            let h_int: Vec<bool> = (1..n).flat_map(|r| (0..n).map(move |c| (r, c)))
+                .map(|(r, c)| h[r * n + c]).collect();
+            let v_int: Vec<bool> = (0..n).flat_map(|r| (1..n).map(move |c| (r, c)))
+                .map(|(r, c)| v[r * (n + 1) + c]).collect();
+            sums[0] += h_int.iter().filter(|&&w| w).count() as f64 / h_int.len() as f64;
+            sums[1] += v_int.iter().filter(|&&w| w).count() as f64 / v_int.len() as f64;
+            sums[2] += l.has_mummy2 as u8 as f64;
+            sums[3] += l.has_scorpion as u8 as f64;
+            sums[4] += (l.trap_count >= 1) as u8 as f64;
+            sums[5] += (l.trap_count >= 2) as u8 as f64;
+            sums[6] += l.has_gate as u8 as f64;
+            sums[7] += l.flip as u8 as f64;
+        }
+        sums.map(|s| s / levels.len() as f64)
+    }
+
+    fn generate(config: &RandomLevelConfig, count: u64, seed: u64) -> Vec<Level> {
+        (0..count)
+            .into_par_iter()
+            .filter_map(|i| {
+                let mut rng = StdRng::seed_from_u64(seed + i);
+                generate_random_solvable(&mut rng, config)
+            })
+            .collect()
+    }
+
+    const REAL: [(i32, [f64; 8]); 3] = [
+        (6, [0.235, 0.249, 0.299, 0.281, 0.537, 0.100, 0.424, 0.264]),
+        (8, [0.242, 0.244, 0.386, 0.330, 0.625, 0.121, 0.430, 0.345]),
+        (10, [0.211, 0.210, 0.330, 0.373, 0.631, 0.164, 0.460, 0.341]),
+    ];
+
+    #[test]
+    fn default_is_gs6_and_trap2_is_conditional() {
+        let d = RandomLevelConfig::default();
+        assert_eq!(d.grid_size, 6);
+        assert_eq!(d.mummy2_prob, 0.299);
+        for (gs, real) in REAL {
+            let c = RandomLevelConfig::for_grid_size(gs);
+            assert_eq!(c.grid_size, gs);
+            assert!((c.trap1_prob * c.trap2_prob - real[5]).abs() < 1e-12);
+        }
+    }
+
+    /// The solvability filter must not skew the composition away from the priors.
+    #[test]
+    fn returned_rates_match_real_levels_gs6() {
+        let (gs, real) = REAL[0];
+        let levels = generate(&RandomLevelConfig::for_grid_size(gs), 2000, 0);
+        assert_eq!(levels.len(), 2000);
+        let got = rates(&levels);
+        for i in 0..8 {
+            assert!((got[i] - real[i]).abs() < 0.04, "column {i}: {} vs {}", got[i], real[i]);
+        }
+    }
+
+    /// Prints the rates of the levels the generator returns against the real
+    /// levels'. Run with
+    /// `cargo test --release -- --ignored --nocapture returned_rates`.
+    #[test]
+    #[ignore]
+    fn report_returned_rates() {
+        let names = ["h walls", "v walls", "mummy2", "scorpion", ">=1 trap", "2 traps", "gate", "red"];
+        for (gs, real) in REAL {
+            let count = if gs == 6 { 5000 } else { 2000 };
+            let config = RandomLevelConfig::for_grid_size(gs);
+            let levels = generate(&config, count, 1_000_000);
+            let got = rates(&levels);
+            println!("gs={gs}: {} levels", levels.len());
+            for i in 0..8 {
+                println!("  {:<9} real {:.3}  returned {:.3}  diff {:+.3}",
+                    names[i], real[i], got[i], got[i] - real[i]);
+            }
+        }
+    }
 }

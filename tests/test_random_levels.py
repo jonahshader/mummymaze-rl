@@ -76,3 +76,30 @@ def test_generate_random_solvable_no_extras():
     assert d["scorpion"] is None
     assert d["gate"] is None
     assert len(d["traps"]) == 0
+
+
+def test_generate_random_solvable_default_priors_follow_grid_size():
+  """Omitted probabilities take the real levels' rates for the grid size.
+
+  The real rates are in `RandomLevelConfig::for_grid_size` (random_level.rs);
+  gs=6 has a gate in 0.424 of levels and red mummies in 0.264, gs=10 a
+  scorpion in 0.373.
+  """
+  gs6 = mummymaze_rust.generate_random_solvable(1000, grid_size=6, seed=5)
+  n_gate = sum(lev.has_gate for lev in gs6)
+  n_red = sum(lev.flip for lev in gs6)
+  assert abs(n_gate / 1000 - 0.424) < 0.06, n_gate
+  assert abs(n_red / 1000 - 0.264) < 0.06, n_red
+
+  gs10 = mummymaze_rust.generate_random_solvable(500, grid_size=10, seed=5)
+  n_scorpion = sum(lev.to_dict()["scorpion"] is not None for lev in gs10)
+  assert abs(n_scorpion / 500 - 0.373) < 0.08, n_scorpion
+
+
+def test_generate_random_solvable_none_means_default():
+  """Passing None for a probability is the same as omitting it."""
+  a = mummymaze_rust.generate_random_solvable(5, grid_size=8, seed=3)
+  b = mummymaze_rust.generate_random_solvable(
+    5, grid_size=8, seed=3, mummy2_prob=None, gate_prob=None
+  )
+  assert [x.fingerprint() for x in a] == [x.fingerprint() for x in b]
