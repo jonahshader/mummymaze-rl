@@ -117,6 +117,10 @@ shows the round, the phase, the latest round and validation win probabilities, a
 plots validation win probability per epoch; click a generated level to play it.
 **Stop** ends the run within about an epoch or a GA generation.
 
+The **Agent policy** overlay in the maze panel shows the model the server was started
+with (`--checkpoint`, `--arch`), not the one a curriculum run is training. To see how a
+run's model plays its levels, restart the server on one of the run's checkpoints.
+
 The run lives in the server process and is stopped if the viewer disconnects, by
 closing it or otherwise. Launch a long research run from the command line instead
 (`experiments/curriculum_gs6.py`, commands in `docs/CURRICULUM_TRAINING.md`), and
