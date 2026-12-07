@@ -6,7 +6,7 @@ from collections.abc import Callable
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, Float, PRNGKeyArray
+from jaxtyping import Array, Float, Key, PRNGKeyArray, UInt32
 
 # All model classes must:
 #   - Be eqx.Module subclasses
@@ -119,7 +119,7 @@ class ResNetStem(eqx.Module):
   def __init__(
     self,
     n_blocks: int,
-    keys: PRNGKeyArray,
+    keys: Key[Array, " n"] | UInt32[Array, "n 2"],
     *,
     channels: int = 64,
     attn_res: bool = False,
