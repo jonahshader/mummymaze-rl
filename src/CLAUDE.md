@@ -7,6 +7,7 @@
 - `train/` — training. What holds it together:
   - One entry point, `python -m src.train config/foo.py --key=val`. A config is a `.py` file that is `exec()`'d, plus `--key=value` overrides (`configurator.py`, nanoGPT-style).
   - Every mode runs `setup_training()` (`session.py`) then `training_loop(inner_stop, outer_stop, on_round_end)` (`loop.py`). BC is one round; adversarial training is several rounds with a GA callback as `on_round_end` (`adversarial_loop.py`). Stop conditions are combinators in `stopping.py`.
+  - The exception is curriculum training (`curriculum_loop.py`, `docs/CURRICULUM_TRAINING.md`): it calls `setup_training()` and then drives `train_epochs()` itself, with an evaluation after each epoch that can end the round early and a multi-GA between rounds. `experiments/curriculum_gs6.py` is its command-line wrapper.
   - `ga.py` is the GA loop with in-process batched policy inference (`run_ga`, `run_multi_ga`, MAP-Elites archive). Rust does the mutation, crossover, BFS and Markov solves.
   - `markov_jax.py` is the differentiable Markov solver (surrogate gradient trick). Its docstring says how many iterations a policy needs and why it must be warm-started.
   - `ws_server.py` is the JSON-over-WebSocket server the viewer connects to, wrapping `model_server.py`.

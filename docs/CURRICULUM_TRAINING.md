@@ -50,7 +50,8 @@ The goal metric is `curriculum/val_mean_win_prob` in wandb: mean win probability
 - **Batched GA inference, compiled once.** Every level's states are concatenated and run through one jitted observation-plus-forward in chunks of a fixed size, over levels stacked to a power-of-2 count, so the shapes never change and nothing recompiles between generations.
 
 ### Code
-- `experiments/curriculum_gs6.py` is the experiment script; its flags are the knobs
+- `src/train/curriculum_loop.py` holds the loop, as `curriculum_loop()`, whose keyword arguments are the knobs. Its module docstring lists the events it reports through `on_event`, and its `stop_flag` ends a run between epochs or GA generations
+- `experiments/curriculum_gs6.py` is the command-line wrapper over it: its flags are the function's arguments, and the commands under *Runs* run through it
 - `src/train/ga.py` has `run_multi_ga` (N independent GAs, batched inference) and `run_ga` (a single GA)
 - `src/train/augment.py` adds GA levels to the dataset
 - `src/train/timer.py` has `SectionTimer`, whose per-section times are logged to wandb as `timing/*`

@@ -49,7 +49,8 @@ uv run python -m src.train.ws_server --mazes mazes/ [--port 8765]
 ```
 
 **`experiments/`** — One-off experiment scripts. `curriculum_gs6.py` trains on
-GA-generated levels of increasing difficulty (`docs/CURRICULUM_TRAINING.md`);
+GA-generated levels of increasing difficulty (`docs/CURRICULUM_TRAINING.md`), a
+command-line wrapper over `src/train/curriculum_loop.py`;
 `bc_vs_direct.py` compares BC against direct win-probability training.
 
 ```bash
