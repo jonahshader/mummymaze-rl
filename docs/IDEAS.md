@@ -4,7 +4,12 @@ Concrete outstanding work is in `TODO.md`. This file holds the goal and the dire
 
 ## Project goal
 
-Generate Mummy Maze levels whose difficulty matches what a human perceives. The route there is a policy that plays with human-like reasoning: a level is hard if that policy has a low probability of winning it, and a GA can then search for such levels. The current attempt at that policy is in `CURRICULUM_TRAINING.md`.
+In order of importance (Jonah, 2026-12-07):
+
+1. **A training process and model architecture that produce models which experience level difficulty the way humans do.** A level such a model finds hard should be one a person finds hard, for the same kind of reason.
+2. **Levels that are hard for humans without gimmicks**, such as an absurdly long loop through the map. The route is the model above: a GA searches for levels it has a low probability of winning.
+
+The current attempt at the model is in `CURRICULUM_TRAINING.md`. Nothing in it yet measures human difficulty; that objection and two ways to answer it (a search agent with a limited budget, a small human benchmark) are in `scratch_curriculum_review.md`, set aside while the existing design is improved.
 
 The game also serves as a testbed for RL architectures aimed at long-horizon planning and partial observability, since every level has exact ground truth to evaluate against.
 
