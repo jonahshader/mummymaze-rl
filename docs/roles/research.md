@@ -32,6 +32,19 @@ A result goes into the experiment's doc, under *Runs*, in the same commit as wha
 - Record a flat or negative result as plainly as a gain.
 - A choice a later session might reopen, or an approach that failed, also gets a line in *Decisions & dead ends* (`docs/CLAUDE.md`).
 
+## A second opinion
+
+For a design question or a result worth doubting, get an independent read from another model before settling it. Gemini runs through the `agy` CLI:
+
+```bash
+agy -p "$(cat prompt.txt)" --model gemini-4-neon-high --sandbox --print-timeout 1500s
+```
+
+- Run it from a throwaway `git clone` of the repo, with the run's log and level files copied in at their usual paths, not from the working tree. It then cannot touch the repo, the checkpoints or a live run, and with no Python environment it cannot start a job.
+- In the working tree, print mode exits with no output as soon as the model wants a shell command, because headless mode cannot ask for the permission; a `permissions.allow` list passed through `--settings` did not help, and `--mode auto` is not available on this account. In a fresh clone the default mode ran to completion (2026-12-07).
+- Give it the files to read and the questions, and leave your own conclusions out, so its read is not anchored on yours. Ask it to say which claims it checked against data.
+- Check its checkable claims before acting on them, and record which were checked. `scratch_curriculum_review.md` is the worked example.
+
 ## Handing off
 
 Rewrite `prompt_training.md` before the session ends: where things stand, what is in flight, what comes next in order, what waits on Jonah, and which machine holds what. It carries state and the plan, not standing rules, which belong here. `docs/TODO.md` is the backlog and not a handoff: it lists what is open, not what the last session was in the middle of.

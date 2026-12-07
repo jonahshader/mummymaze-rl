@@ -13,7 +13,7 @@ A doc that accumulates decisions ends with an append-only *Decisions & dead ends
 ## Index
 
 - `TODO.md` holds outstanding work, and is the only backlog. Delete an item when it ships.
-- `roles/research.md` covers the research lead: setting up a comparison, running and reading a run, and what a recorded result carries. Update it when a rule of evidence or the way runs are launched and recorded changes.
+- `roles/research.md` covers the research lead: setting up a comparison, running and reading a run, what a recorded result carries, and getting a second opinion from another model. Update it when a rule of evidence or the way runs are launched and recorded changes.
 - `GAME_RULES.md` is the verified game rules spec, checked against the original binary. Update it only with a rule change that passes `tests/test_jax_solutions.py`.
 - `BINARY_ANALYSIS.md` holds the Ghidra notes on `WinMM.exe`: function addresses and what each does. Update it when more of the binary is reverse-engineered.
 - `solutions.txt` is a human walkthrough from GameFAQs. It is test data for `tests/test_solutions.py`, not a doc to edit.
