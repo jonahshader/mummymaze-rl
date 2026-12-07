@@ -1,11 +1,13 @@
 """Curriculum training experiment — grid size 6.
 
-Trains a policy from scratch on randomly generated solvable levels.
-Each round:
-  1. Train until mean win prob on current levels exceeds threshold
-  2. Run GA to generate new levels targeting ~10% policy win prob
-  3. Augment dataset with generated levels
+Trains a policy on generated levels only, from scratch or from --checkpoint.
+The real levels are held out for validation. Each round:
+  1. Train until mean win prob on the round's levels exceeds the threshold
+  2. Run the multi-GA to generate new levels at --target-log-wp policy win prob
+  3. Augment the dataset with the generated levels
   4. Repeat
+
+Design, and the commands and results of past runs: docs/CURRICULUM_TRAINING.md
 
 Usage:
   uv run python -m experiments.curriculum_gs6

@@ -2,7 +2,9 @@
 
 PopCap's Mummy Maze Deluxe as a JAX RL testbed.
 
-100 pyramid files (10,000 sublevels, 6,090 unique after dedup) with a verified game engine,
+100 pyramid files of 100 sublevels each (10,000 levels; 6,090 distinct, and 5,373 after also
+removing rotations and mirrors: 1,764 at grid size 6, 2,047 at 8, 1,562 at 10; 9,814 are
+solvable) with a verified game engine,
 BFS solver, Markov analysis, and a gymnax-compatible RL environment.
 
 ## Setup

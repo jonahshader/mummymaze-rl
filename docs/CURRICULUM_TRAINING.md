@@ -14,15 +14,15 @@ Behavioral cloning on the real levels (BFS-optimal actions) plateaus at ~65% mea
 
 ## The curriculum approach
 
-Train on GA-generated levels of increasing difficulty. The GA targets levels where the current model has low win probability (~10%), so the training data is always at the frontier of the model's ability. As the model improves, the GA generates harder levels, pushing the frontier further.
+Train on GA-generated levels of increasing difficulty. The GA targets levels at a chosen win probability under the current model (`--target-log-wp`), so the training data is always at the frontier of the model's ability. As the model improves, the GA generates harder levels, pushing the frontier further.
 
 The key insight: if we can get the model's validation win probability extremely high (close to 100%) on real levels — purely from training on unseen GA-generated levels — then the model has learned general maze-solving reasoning, not just memorized patterns. At that point, GA-minimizing win probability under this model should produce levels that are genuinely hard, not just exploit policy quirks.
 
-## Current setup
+## Setup
 
-### Architecture
-- `resnet-attn` with width=4, ~4.5M parameters
-- Starting from a BC-pretrained checkpoint (50 epochs, 65% mean val win prob)
+### Model
+- `resnet-attn` with `width=4`, about 4.5M parameters
+- Starts from a BC-pretrained checkpoint, `checkpoints/resnet-attn-width4/epoch050` (50 epochs on the real levels). Treat that directory as read-only; curriculum runs write to their own `--checkpoint-dir`.
 
 ### Curriculum loop
 ```
@@ -39,24 +39,68 @@ Outer loop (rounds):
   Log real validation win prob for monitoring (not used for stopping)
 ```
 
-### Key design decisions
-- **Multi-GA for diversity** — N independent GA populations step in lockstep, with inference batched across all of them. Only the best individual from each run is kept, producing N genuinely diverse levels per round instead of N near-clones from a single converged population.
-- **Train only on GA levels** — real levels are held out entirely for validation
-- **Constant learning rate** — dataset size changes each round, cosine schedule doesn't apply
-- **Accumulate levels** — model trains on all past rounds to prevent catastrophic forgetting
-- **Threshold on current round only** — measures mastery of the new hard levels, not overall performance
-- **Batched GA inference** — temp LevelBank + chunked obs/NN forward across all populations
+The goal metric is `curriculum/val_mean_win_prob` in wandb: mean win probability on the 176 held-out real gs=6 levels. `curriculum/round_mean_win_prob` is the stopping metric and says nothing about generalization.
 
-### Infrastructure
-- `experiments/curriculum_gs6.py` — the experiment script
-- `src/train/ga.py` — `run_multi_ga` (N independent GAs, batched inference), `run_ga` (single GA)
-- `src/train/augment.py` — dataset augmentation from GA levels
-- `src/train/timer.py` — `SectionTimer` for per-section profiling (logged to wandb as `timing/*`)
-- Rust crate handles: level mutation/crossover, BFS solving, Markov win prob, state graph building
-- GA levels saved as JSONL in `<checkpoint-dir>/levels/` for later inspection
+### Design
+- **Multi-GA for diversity.** N independent GA populations step in lockstep, with inference batched across all of them. Only the best individual from each run is kept, so a round gets N different levels instead of N near-clones from one converged population.
+- **Train only on GA levels.** Real levels are held out entirely for validation.
+- **Constant learning rate.** The dataset size changes each round, so a cosine schedule doesn't apply.
+- **Accumulate levels.** The model trains on all past rounds, to prevent forgetting.
+- **Threshold on the current round only.** It measures mastery of the new levels, not overall performance.
+- **Batched GA inference.** A temporary `LevelBank` plus a chunked observation and network forward across all populations.
 
-## Open questions
+### Code
+- `experiments/curriculum_gs6.py` is the experiment script; its flags are the knobs
+- `src/train/ga.py` has `run_multi_ga` (N independent GAs, batched inference) and `run_ga` (a single GA)
+- `src/train/augment.py` adds GA levels to the dataset
+- `src/train/timer.py` has `SectionTimer`, whose per-section times are logged to wandb as `timing/*`
+- The Rust crate does level mutation and crossover, BFS solving, state graphs and Markov win probability
+- Each round's GA levels are saved as JSONL in `<checkpoint-dir>/levels/`; browse them with the viewer's `--levels` flag
 
-- **Target win probability**: -1.0 (10%) might be too hard. -0.3 (50%) could give more learnable signal.
-- **Dataset growth**: levels accumulate forever. May need a cap or pruning strategy (drop levels the model has mastered).
-- **Evaluation frequency**: computing win prob on GA levels every epoch is expensive. Could check every N epochs.
+## Runs
+
+Both runs are on the wandb project `mummymaze-curriculum`, one seed each, on the RTX 5090 desktop. Checkpoints and logs are on that machine only. Open work that follows from them is in `TODO.md`.
+
+### Run 1 (2026-03-28, commit `1a32e9d`, wandb `904u46d5`): the curriculum outpaced the model
+
+```
+uv run python -m experiments.curriculum_gs6 \
+  --checkpoint checkpoints/resnet-attn-width4/epoch050 \
+  --arch resnet-attn --hparams '{"attn_res": true, "width": 4}' \
+  --checkpoint-dir checkpoints/curriculum-gs6-run1 --wandb-project mummymaze-curriculum \
+  --n-rounds 200 --max-epochs-per-round 20 --ga-generations 50 --ga-pop-size 1024 \
+  --n-random-levels 256 --lr 1e-3 --batch-size 1024 \
+  --target-log-wp -1.0 --win-prob-threshold 0.90
+```
+
+A single GA with a population of 1024, targeting 10% win probability, with the threshold on the real validation set. Mean validation win probability fell from 0.78 in round 0 to 0.57 at the start of round 11 and 0.55 when the run was killed, after 229 epochs and 8.8 hours. No round reached the 0.90 threshold.
+
+### Run 2 (2026-03-28, commit `fb87e7c` plus the multi-GA work later committed as `b488a42`, wandb `6vwrl7jf`): flat, stopped too early to judge
+
+```
+uv run python -m experiments.curriculum_gs6 \
+  --checkpoint checkpoints/resnet-attn-width4/epoch050 \
+  --arch resnet-attn --hparams '{"attn_res": true, "width": 4}' \
+  --checkpoint-dir checkpoints/curriculum-gs6-run2 --wandb-project mummymaze-curriculum \
+  --n-rounds 200 --max-epochs-per-round 50 --ga-generations 20 --ga-pop-size 16 --n-ga-runs 64 \
+  --n-random-levels 1024 --lr 1e-3 --batch-size 2048 \
+  --target-log-wp -0.3 --win-prob-threshold 0.75
+```
+
+64 GA runs of 16, targeting 50% win probability, with the threshold on the current round's levels. It differs from run 1 in the GA, the target, the threshold and its metric, and the batch size, so the two are not a controlled comparison.
+
+| Round | Epochs to threshold | Val win prob at round end |
+|---|---|---|
+| 0 | 4 | 0.81 |
+| 1 | 2 | 0.80 |
+| 2 | 2 | 0.78 |
+| 3 | 3 | 0.79 |
+
+The run was stopped during round 3's GA phase, 51 minutes in. Validation held at 0.78 to 0.81 where run 1 had already dropped to 0.65 by its round 3, but it showed no upward trend either. A round took about 10 minutes, of which the GA phase was 510 to 560 s, training about 42 s and the two evals about 40 s together.
+
+## Decisions & dead ends
+
+- 2026-03-27: Train on GA levels only and hold every real level out, so that validation on real levels measures generalization and not memorization.
+- 2026-03-28: Constant learning rate. A cosine schedule assumes a fixed number of steps, and the dataset grows every round.
+- 2026-03-28: The threshold moved from the real validation set to the current round's GA levels. In run 1 the real-level threshold of 0.90 was never met, so every round ran to its epoch cap while validation fell.
+- 2026-03-28: One GA with a large population was replaced by many small independent GAs, keeping the best of each. A converged population yields near-clones that all exploit the same weakness.
