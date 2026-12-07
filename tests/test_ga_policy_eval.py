@@ -9,6 +9,7 @@ from src.train.ga import (
   _policy_logits_fn,
   compute_policy_win_probs,
   compute_policy_win_probs_batched,
+  run_multi_ga,
 )
 from src.train.inference import make_obs_and_forward
 from src.train.model import make_model
@@ -75,3 +76,42 @@ def test_forward_compiles_once_per_shape() -> None:
     compute_policy_win_probs_batched(levels[:n], model, GRID_SIZE, batch_size=2048)
 
   assert policy_logits._cache_size() == compiled  # ty: ignore[unresolved-attribute]
+
+
+def test_multi_ga_runs_follow_their_own_fitness() -> None:
+  """Each run is scored by its own expression, and a returned population
+  continues the same runs when passed back as `per_run_seeds`."""
+  model = make_model("cnn", jax.random.key(0))
+  exprs = ["bfs_moves", "-bfs_moves"]  # no policy term: the model is unused
+
+  first = run_multi_ga(
+    2,
+    _levels(32),
+    model=model,
+    grid_size=GRID_SIZE,
+    pop_size=8,
+    generations=3,
+    per_run_fitness_exprs=exprs,
+    seed=0,
+  )
+  longest, shortest = first.best_per_run
+  assert longest.fitness == longest.bfs_moves
+  assert shortest.fitness == -shortest.bfs_moves
+  assert longest.bfs_moves > shortest.bfs_moves
+  assert [len(pop) > 0 for pop in first.populations] == [True, True]
+
+  carried = [[ind.level for ind in pop] for pop in first.populations]
+  second = run_multi_ga(
+    2,
+    [],
+    model=model,
+    grid_size=GRID_SIZE,
+    pop_size=8,
+    generations=2,
+    per_run_fitness_exprs=exprs,
+    per_run_seeds=carried,
+    seed=1,
+  )
+  # Elites pass through, so a continued run never does worse than it had.
+  assert second.best_per_run[0].bfs_moves >= longest.bfs_moves
+  assert second.best_per_run[1].bfs_moves <= shortest.bfs_moves

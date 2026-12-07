@@ -621,6 +621,18 @@ class _RunState:
   best_ever: Individual | None
 
 
+@dataclass
+class MultiGAResult:
+  """What `run_multi_ga` returns: each run's best level and final population.
+
+  Passing `populations` back as the next call's `per_run_seeds` continues the
+  same runs, re-scored under whatever the model has become.
+  """
+
+  best_per_run: list[Individual]
+  populations: list[list[Individual]]
+
+
 def run_multi_ga(
   n_runs: int,
   seed_levels: list[mummymaze_rust.Level],
@@ -630,6 +642,8 @@ def run_multi_ga(
   pop_size: int = 16,
   generations: int = 50,
   fitness_expr: str = "-log_policy_win_prob",
+  per_run_fitness_exprs: list[str] | None = None,
+  per_run_seeds: list[list[mummymaze_rust.Level]] | None = None,
   seed: int = 42,
   batch_size: int = 4096,
   elite_frac: float = 0.1,
@@ -644,13 +658,30 @@ def run_multi_ga(
   extra_wall_prob: float = 0.3,
   on_generation: Callable[[MultiGAGenerationResult], None] | None = None,
   stop_flag: threading.Event | None = None,
-) -> list[Individual]:
+) -> MultiGAResult:
   """Run N independent GAs with batched inference across all populations.
 
   Each generation, all populations produce offspring independently, then
   all offspring are evaluated in a single batched BFS + GPU inference pass.
-  Returns the best individual from each run for maximum diversity.
+  Returns the best individual from each run, for diversity, and each run's
+  final population.
+
+  `per_run_fitness_exprs` gives each run its own fitness expression (one per
+  run), in place of `fitness_expr`: runs can then aim at different kinds of
+  level. `per_run_seeds` starts each run from its own levels, such as the
+  population a previous call returned; `seed_levels` are then dealt out on
+  top of them, and each run keeps its best `pop_size`.
   """
+  if per_run_fitness_exprs is not None and len(per_run_fitness_exprs) != n_runs:
+    raise ValueError("per_run_fitness_exprs needs one expression per run")
+  if per_run_seeds is not None and len(per_run_seeds) != n_runs:
+    raise ValueError("per_run_seeds needs one list of levels per run")
+
+  def run_expr(run_idx: int) -> str:
+    if per_run_fitness_exprs is not None:
+      return per_run_fitness_exprs[run_idx]
+    return fitness_expr
+
   import bisect
 
   mutation_kwargs = dict(
@@ -663,17 +694,21 @@ def run_multi_ga(
     extra_wall_prob=extra_wall_prob,
   )
 
-  needs_policy = (
-    "policy_win_prob" in fitness_expr or "log_policy_win_prob" in fitness_expr
-  )
+  # "policy_win_prob" is a substring of "log_policy_win_prob" too
+  needs_policy = any("policy_win_prob" in run_expr(i) for i in range(n_runs))
+  # ga_evaluate_batch scores every level with one expression, so per-run
+  # expressions are always re-scored here, as policy fitness is.
+  rescore = needs_policy or per_run_fitness_exprs is not None
 
-  # --- Distribute seeds across runs (round-robin) ---
-  per_run_seeds: list[list[mummymaze_rust.Level]] = [[] for _ in range(n_runs)]
+  # --- Distribute seeds across runs (round-robin, on top of any given) ---
+  run_seeds: list[list[mummymaze_rust.Level]] = [
+    list(seeds) for seeds in (per_run_seeds or [[] for _ in range(n_runs)])
+  ]
   for i, lev in enumerate(seed_levels):
-    per_run_seeds[i % n_runs].append(lev)
+    run_seeds[i % n_runs].append(lev)
 
   # Pad each run to pop_size by mutating its own seeds
-  for run_idx, seeds in enumerate(per_run_seeds):
+  for run_idx, seeds in enumerate(run_seeds):
     if not seeds:
       continue
     run_rng = random.Random(seed + run_idx)
@@ -686,7 +721,7 @@ def run_multi_ga(
   # --- Initial evaluation (batched across all runs) ---
   all_initial: list[mummymaze_rust.Level] = []
   init_offsets = [0]
-  for seeds in per_run_seeds:
+  for seeds in run_seeds:
     all_initial.extend(seeds)
     init_offsets.append(len(all_initial))
 
@@ -702,7 +737,7 @@ def run_multi_ga(
     runs[run_idx].population.append(_individual_from_eval(e))
 
   # Batched policy inference for all initial solvable levels
-  if needs_policy:
+  if rescore:
     all_init_levels: list[mummymaze_rust.Level] = []
     init_map: list[tuple[int, int]] = []
     for ri, run in enumerate(runs):
@@ -711,11 +746,11 @@ def run_multi_ga(
         init_map.append((ri, li))
 
     if all_init_levels:
-      log_pwps = compute_policy_win_probs_batched(
-        all_init_levels, model, grid_size, batch_size=batch_size
+      log_pwps = _policy_log_wps(
+        all_init_levels, model, grid_size, batch_size, needs_policy
       )
       for (ri, li), lwp in zip(init_map, log_pwps):
-        _recompute_fitness(runs[ri].population[li], lwp, fitness_expr)
+        _recompute_fitness(runs[ri].population[li], lwp, run_expr(ri))
 
   # Sort, truncate, set best_ever
   for run in runs:
@@ -789,12 +824,12 @@ def run_multi_ga(
       solvable_map.append((run_idx, li))
 
     # Phase 4: Batched GPU inference (one call, chunked internally)
-    if needs_policy and all_solvable:
-      log_pwps = compute_policy_win_probs_batched(
-        all_solvable, model, grid_size, batch_size=batch_size
+    if rescore and all_solvable:
+      log_pwps = _policy_log_wps(
+        all_solvable, model, grid_size, batch_size, needs_policy
       )
       for (ri, li), lwp in zip(solvable_map, log_pwps):
-        _recompute_fitness(per_run_new[ri][li], lwp, fitness_expr)
+        _recompute_fitness(per_run_new[ri][li], lwp, run_expr(ri))
 
     # Phase 5: Per-run merge and selection
     total_solvable = len(all_solvable)
@@ -817,7 +852,25 @@ def run_multi_ga(
     solvable_rate = total_solvable / total_offspring if total_offspring > 0 else 1.0
     _report_multi_gen(generation, runs, solvable_rate, on_generation)
 
-  return [run.best_ever for run in runs if run.best_ever is not None]
+  return MultiGAResult(
+    best_per_run=[run.best_ever for run in runs if run.best_ever is not None],
+    populations=[run.population for run in runs],
+  )
+
+
+def _policy_log_wps(
+  levels: list[mummymaze_rust.Level],
+  model: object,
+  grid_size: int,
+  batch_size: int,
+  needs_policy: bool,
+) -> list[float]:
+  """log10 policy win prob per level, or -inf each when no expression uses it."""
+  if not needs_policy:
+    return [float("-inf")] * len(levels)
+  return compute_policy_win_probs_batched(
+    levels, model, grid_size, batch_size=batch_size
+  )
 
 
 def _report_multi_gen(
