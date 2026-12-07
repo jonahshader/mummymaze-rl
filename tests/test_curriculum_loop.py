@@ -14,7 +14,7 @@ import pytest
 from src.train.augment import augment_dataset, dihedral_variants
 from src.train.curriculum_loop import curriculum_loop
 from src.train.dataset import load_bc_dataset
-from src.train.lambda_weights import LevelLambdas
+from src.train.lambda_weights import LevelLambdas, uniform_where_unsolved
 
 TINY = dict(
   seed=0,
@@ -358,3 +358,16 @@ def test_lambda_weights_on_levels() -> None:
     assert (weights[mine][~unreached] > floor).any()
     n_unreached += int(unreached.sum())
   assert n_unreached > 0
+
+
+def test_unsolved_levels_get_uniform_lambda() -> None:
+  """A level whose adjoint solve broke down (huge values of either sign, or
+  not finite) is weighted uniformly; the others keep their λ."""
+  lam = np.array([1.0, 0.5, 2.0, 1.0, -2.2e27, 0.3, 1.0, np.inf, 1.0, 5e12])
+  offsets = [0, 3, 6, 8, 10]
+
+  repaired, n_unsolved = uniform_where_unsolved(lam, offsets)
+
+  assert n_unsolved == 3
+  np.testing.assert_array_equal(repaired[:3], [1.0, 0.5, 2.0])
+  np.testing.assert_array_equal(repaired[3:], np.ones(7))

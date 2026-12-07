@@ -317,7 +317,7 @@ def curriculum_loop(
         print(
           f"  λ weights: {len(rows)} GA states in {time.perf_counter() - t0:.1f}s, "
           f"{np.mean(np.isclose(weights, 0.01 * weights.max())):.0%} at the floor, "
-          f"max {weights.max():.1f}"
+          f"max {weights.max():.1f}, {lambdas.n_unsolved} levels unsolved"
         )
       return {grid_size: ds}
 

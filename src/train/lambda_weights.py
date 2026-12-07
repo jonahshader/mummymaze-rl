@@ -55,6 +55,35 @@ def normalize_lambda(raw: np.ndarray) -> np.ndarray:
   return (w / w.mean()).astype(np.float32)
 
 
+# Expected visits beyond this are a solve that broke down, not a count.
+_MAX_LAMBDA = 1e9
+
+
+def uniform_where_unsolved(
+  lam: np.ndarray, offsets: list[int]
+) -> tuple[np.ndarray, int]:
+  """Replace the λ of levels whose adjoint solve broke down with 1 per state.
+
+  Where the policy all but never leaves a loop of states (its probability of
+  the move out underflows to 0 in float32), the expected visits there are
+  astronomically large or infinite, and the solve returns huge values of
+  either sign: seen on 2 of 272 GA levels under the starting checkpoint, with
+  sums near -1e17 and -1e27. Such a level's λ says nothing about which of its
+  states matter, so its states are weighted alike. Returns the repaired λ and
+  the number of levels replaced.
+  """
+  lam = lam.copy()
+  n_unsolved = 0
+  for start, end in zip(offsets[:-1], offsets[1:], strict=True):
+    level = lam[start:end]
+    if level.size and (
+      not np.all(np.isfinite(level)) or level.min() < -1e-6 or level.max() > _MAX_LAMBDA
+    ):
+      lam[start:end] = 1.0
+      n_unsolved += 1
+  return lam, n_unsolved
+
+
 @functools.cache
 def _forward_fn() -> Callable[..., Any]:
   """Jitted policy logits for a chunk of observations."""
@@ -87,6 +116,8 @@ class LevelLambdas:
     # The same concatenated, with the level offsets and the observations
     # padded to whole chunks; rebuilt after `add`.
     self._flat: tuple[np.ndarray, np.ndarray, list[int], jax.Array] | None = None
+    # Levels whose λ the last call of `lambdas` could not solve
+    self.n_unsolved = 0
 
   @property
   def rows(self) -> np.ndarray:
@@ -171,6 +202,7 @@ class LevelLambdas:
     _, lam = mummymaze_rust.solve_v_and_adjoint_batch(
       self.levels, tuples, probs, offsets
     )
+    lam, self.n_unsolved = uniform_where_unsolved(lam, offsets)
     # λ[start] >= 1, so a level whose rows sum below 1 did not get its own
     # states: its rows and its level are misaligned.
     per_level = np.add.reduceat(lam, offsets[:-1])
