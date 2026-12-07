@@ -16,7 +16,7 @@ from src.train.callbacks import (
 )
 from src.train.checkpoint import load_checkpoint
 from src.train.config import TrainComponents, TrainConfig, TrainState
-from src.train.dataset import BCDataset, load_bc_dataset
+from src.train.dataset import BCDataset, epoch_batches, load_bc_dataset
 from src.train.model import DEFAULT_ARCH, make_model
 from src.train.optim import count_params, make_optimizer
 from src.train.reporter import FileReporter, MetricsReporter
@@ -163,7 +163,7 @@ def setup_training(
   total_train_states = sum(int(ds.train_mask.sum()) for ds in datasets.values())
   if optimizer is None:
     steps_per_epoch = sum(
-      int(ds.train_mask.sum()) // batch_size for ds in datasets.values()
+      epoch_batches(int(ds.train_mask.sum()), batch_size) for ds in datasets.values()
     )
     effective_epochs = schedule_epochs if schedule_epochs is not None else epochs
     total_steps = steps_per_epoch * effective_epochs

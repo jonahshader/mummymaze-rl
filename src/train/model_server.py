@@ -21,7 +21,7 @@ from src.env.types import LevelData
 from src.train.callbacks import make_checkpoint_fn
 from src.train.checkpoint import load_checkpoint, load_model_weights
 from src.train.config import TrainConfig, TrainState
-from src.train.dataset import BCDataset, load_bc_dataset
+from src.train.dataset import BCDataset, epoch_batches, load_bc_dataset
 from src.train.ga import level_to_level_data
 from src.train.inference import make_obs_and_forward
 from src.train.model import DEFAULT_ARCH, make_model
@@ -224,7 +224,7 @@ class ModelServer:
 
     # Optimizer
     steps_per_epoch = sum(
-      int(ds.train_mask.sum()) // batch_size for ds in datasets.values()
+      epoch_batches(int(ds.train_mask.sum()), batch_size) for ds in datasets.values()
     )
     total_steps = steps_per_epoch * epochs
 

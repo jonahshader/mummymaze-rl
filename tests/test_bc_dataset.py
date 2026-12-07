@@ -25,6 +25,7 @@ from src.env.level_load import load_level as jax_load_level
 from src.env.obs import observe
 from src.env.step import step as jax_step
 from src.env.types import EnvState
+from src.train.dataset import epoch_batches
 from src.train.model import MazeCNN
 from src.train.loss import cross_entropy_loss, top1_accuracy
 
@@ -336,3 +337,11 @@ class TestOverfitSingleLevel:
     assert final_acc > 0.95, f"Expected >95% accuracy, got {final_acc:.2%}"
     # With soft labels (1/k), minimum loss is the label entropy, not 0
     assert final_loss < 0.35, f"Expected loss <0.35, got {final_loss:.4f}"
+
+
+def test_epoch_batches_use_every_state() -> None:
+  """The last batch wraps around, so no state is dropped."""
+  assert epoch_batches(2601, 2048) == 2  # was 1, dropping 553 states
+  assert epoch_batches(4096, 2048) == 2
+  assert epoch_batches(10, 64) == 1  # was 0: no training at all
+  assert epoch_batches(0, 64) == 0

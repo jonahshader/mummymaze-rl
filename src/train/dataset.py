@@ -43,6 +43,15 @@ class BCDataset:
   val_mask: Bool[Array, "n_states"]
 
 
+def epoch_batches(n_train: int, batch_size: int) -> int:
+  """Batches in a training epoch over `n_train` states: every state is used.
+
+  The last batch is filled by wrapping around to the start of the epoch's
+  permutation, so batches keep one shape and no state is dropped.
+  """
+  return -(-n_train // batch_size)
+
+
 def make_batch_obs(
   grid_size: int,
   bank: LevelBank,

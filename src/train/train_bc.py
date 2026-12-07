@@ -15,18 +15,21 @@ from tqdm import tqdm
 
 from jaxtyping import Array, Float, Int
 
+import functools
 import itertools
 
 from src.train.callbacks import CheckpointFn, LogFn
 from src.train.config import (
   LossFn,
+  MakeObsFn,
   MetricFn,
   StopFn,
   TrainComponents,
   TrainConfig,
   TrainState,
 )
-from src.train.dataset import BCDataset, make_batch_obs
+from src.env.level_bank import LevelBank
+from src.train.dataset import BCDataset, epoch_batches, make_batch_obs
 from src.train.eval import compute_level_metrics, compute_markov_win_probs
 from src.train.loss import cross_entropy_loss, top1_accuracy
 from src.train.reporter import FileReporter, MetricsReporter
@@ -35,8 +38,14 @@ from src.train.reporter import FileReporter, MetricsReporter
 # --- Closure factories for JIT'd train/eval steps ---
 
 
+@functools.cache
 def make_train_step(loss_fn: LossFn, metric_fn: MetricFn) -> Callable[..., Any]:
-  """Build a JIT'd training step capturing the given loss and metric functions."""
+  """Build a JIT'd training step capturing the given loss and metric functions.
+
+  Cached per (loss_fn, metric_fn): a new function object is a new jit cache,
+  so a caller that runs `train_epochs` once per epoch would otherwise
+  recompile the step every epoch.
+  """
 
   @eqx.filter_jit
   def train_step(
@@ -66,8 +75,12 @@ def make_train_step(loss_fn: LossFn, metric_fn: MetricFn) -> Callable[..., Any]:
   return train_step
 
 
+@functools.cache
 def make_eval_step(loss_fn: LossFn, metric_fn: MetricFn) -> Callable[..., Any]:
-  """Build a JIT'd eval step capturing the given loss and metric functions."""
+  """Build a JIT'd eval step capturing the given loss and metric functions.
+
+  Cached for the same reason as `make_train_step`.
+  """
 
   @eqx.filter_jit
   def eval_step(
@@ -86,6 +99,27 @@ def make_eval_step(loss_fn: LossFn, metric_fn: MetricFn) -> Callable[..., Any]:
 # Backward-compatible module-level versions (used by model_server.py)
 train_step = make_train_step(cross_entropy_loss, top1_accuracy)
 eval_step = make_eval_step(cross_entropy_loss, top1_accuracy)
+
+
+# (obs_fn, grid_size) -> (bank, jitted obs builder closed over that bank)
+_JIT_OBS: dict[tuple[MakeObsFn, int], tuple[LevelBank, Callable[..., Any]]] = {}
+
+
+def _jit_obs_fn(
+  obs_fn: MakeObsFn, grid_size: int, bank: LevelBank
+) -> Callable[..., Any]:
+  """The jitted observation builder for `bank`, reused while the bank is the same.
+
+  The bank is closed over, so it is compiled in as constants: a new bank
+  needs a new function, but calling `train_epochs` again on the same
+  datasets does not.
+  """
+  cached = _JIT_OBS.get((obs_fn, grid_size))
+  if cached is not None and cached[0] is bank:
+    return cached[1]
+  fn = jax.jit(lambda tuples, lidx: obs_fn(grid_size, bank, tuples, lidx))
+  _JIT_OBS[(obs_fn, grid_size)] = (bank, fn)
+  return fn
 
 
 def train_epochs(
@@ -127,13 +161,10 @@ def train_epochs(
     train_indices[gs] = jnp.where(ds.train_mask, size=int(ds.train_mask.sum()))[0]
     val_indices[gs] = jnp.where(ds.val_mask, size=int(ds.val_mask.sum()))[0]
 
-  # JIT observation builder per grid_size (traces once)
-  obs_fn = components.make_obs_fn
-  jit_make_obs: dict[int, Callable[..., Any]] = {}
-  for gs, ds in datasets.items():
-    jit_make_obs[gs] = jax.jit(
-      lambda tuples, lidx, _gs=gs, _bank=ds.bank: obs_fn(_gs, _bank, tuples, lidx)
-    )
+  # JIT observation builder per grid_size (traces once per level bank)
+  jit_make_obs: dict[int, Callable[..., Any]] = {
+    gs: _jit_obs_fn(components.make_obs_fn, gs, ds.bank) for gs, ds in datasets.items()
+  }
 
   # Pre-allocate logits buffers for accumulation
   logits_buffers: dict[int, np.ndarray] = {}
@@ -145,7 +176,7 @@ def train_epochs(
   stop_requested = False
 
   steps_per_epoch = sum(
-    int(ds.train_mask.sum()) // batch_size for ds in datasets.values()
+    epoch_batches(int(ds.train_mask.sum()), batch_size) for ds in datasets.values()
   )
   if use_tqdm:
     total_steps = steps_per_epoch * config.epochs
@@ -179,13 +210,14 @@ def train_epochs(
       ds = datasets[gs]
       ti = train_indices[gs]
       n_train = ti.shape[0]
-      if n_train < batch_size:
+      if n_train == 0:
         continue
       state.key, shuffle_key = jr.split(state.key)
       perm = jr.permutation(shuffle_key, n_train)
-      shuffled = ti[perm]
+      n_batches = epoch_batches(n_train, batch_size)
+      # Wrap around to fill the last batch (see epoch_batches)
+      shuffled = jnp.resize(ti[perm], (n_batches * batch_size,))
       shuffled_np = np.array(shuffled)
-      n_batches = n_train // batch_size
       for b in range(n_batches):
         slc = slice(b * batch_size, (b + 1) * batch_size)
         train_batches.append((gs, shuffled[slc], shuffled_np[slc]))
