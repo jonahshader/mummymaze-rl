@@ -467,7 +467,7 @@ pub fn draw_epoch_curves(
 }
 
 /// Draw dashed vertical lines at round boundaries on epoch-axis plots.
-fn draw_round_vlines(plot_ui: &mut egui_plot::PlotUi, boundaries: &[usize]) {
+pub(crate) fn draw_round_vlines(plot_ui: &mut egui_plot::PlotUi, boundaries: &[usize]) {
     let boundary_color = egui::Color32::from_rgba_premultiplied(180, 180, 180, 120);
     for &epoch in boundaries {
         let x = epoch as f64;

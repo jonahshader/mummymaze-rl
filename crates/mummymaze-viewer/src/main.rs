@@ -1,5 +1,7 @@
 mod adversarial;
 mod adversarial_tab;
+mod curriculum;
+mod curriculum_tab;
 mod level_gen_tab;
 mod data;
 mod gameplay;
@@ -25,6 +27,7 @@ enum RightTab {
     Training,
     LevelGen,
     Adversarial,
+    Curriculum,
     Logs,
 }
 
@@ -44,6 +47,7 @@ struct App {
     cached_agent_probs: Option<(String, Option<FxHashMap<State, [f32; 5]>>)>,
     level_gen: level_gen_tab::LevelGenState,
     adversarial: adversarial::AdversarialState,
+    curriculum: curriculum::CurriculumState,
     /// WebSocket client for the Python model server.
     ws_client: Option<WsClient>,
     show_bfs_overlay: bool,
@@ -89,6 +93,7 @@ impl App {
             cached_agent_probs: None,
             level_gen: level_gen_tab::LevelGenState::new(),
             adversarial: adversarial::AdversarialState::new(),
+            curriculum: curriculum::CurriculumState::new(),
             ws_client,
             show_bfs_overlay: false,
             show_agent_overlay: false,
@@ -141,6 +146,20 @@ impl App {
     fn set_graph(&mut self, graph: StateGraph) {
         self.bfs_optimal = graph.best_actions_per_state().into_iter().collect();
         self.graph = Some(graph);
+    }
+
+    /// Load a level that is not in the table (GA-generated) into the maze
+    /// and graph panels. `label` names it in the analysis.
+    fn load_generated_level(&mut self, label: &str, level: mummymaze::parse::Level) {
+        self.gameplay = Some(GameplayState::new(level.clone()));
+        if let Ok(full) = mummymaze::batch::analyze_level_full(label, 0, &level) {
+            self.generated_analysis = Some(full.analysis);
+            if let Some(ref mut gv) = self.graph_view {
+                gv.load_level(&level, usize::MAX, &full.graph, &full.chain);
+            }
+            self.set_graph(full.graph);
+        }
+        self.store.selected = None;
     }
 
     fn draw_maze_panel(&mut self, ui: &mut egui::Ui) {
@@ -321,11 +340,13 @@ impl eframe::App for App {
             if !events.is_empty() {
                 let mut training_events = Vec::new();
                 let mut adversarial_events = Vec::new();
+                let mut curriculum_events = Vec::new();
                 let mut ga_events = Vec::new();
                 for event in events {
                     match event {
                         ServerEvent::Training(te) => training_events.push(te),
                         ServerEvent::Adversarial(ae) => adversarial_events.push(ae),
+                        ServerEvent::Curriculum(ce) => curriculum_events.push(ce),
                         ServerEvent::Ga(ge) => ga_events.push(ge),
                         ServerEvent::Evaluate(result) => {
                             // Populate cache if still pending
@@ -348,6 +369,13 @@ impl eframe::App for App {
                 if self.store.handle_training_events(&training_events) {
                     ctx.request_repaint();
                 }
+                // A curriculum run's epochs arrive as training events too.
+                if self.curriculum.handle_training_events(&training_events) {
+                    ctx.request_repaint();
+                }
+                if self.curriculum.handle_events(curriculum_events) {
+                    ctx.request_repaint();
+                }
                 if self.adversarial.handle_events(&adversarial_events) {
                     ctx.request_repaint();
                 }
@@ -356,8 +384,18 @@ impl eframe::App for App {
                 }
             }
         }
-        // Fast repaint while training, adversarial, or GA is active
-        if self.store.is_training() || self.adversarial.is_running() || self.level_gen.is_running() {
+        if let Some(ref ws) = self.ws_client
+            && !ws.is_connected()
+        {
+            self.curriculum.connection_lost();
+        }
+        self.store.log_messages.extend(self.curriculum.take_logs());
+        // Fast repaint while training, adversarial, curriculum, or GA is active
+        if self.store.is_training()
+            || self.adversarial.is_running()
+            || self.curriculum.is_running()
+            || self.level_gen.is_running()
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
 
@@ -472,6 +510,7 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.right_tab, RightTab::Training, "Training");
                 ui.selectable_value(&mut self.right_tab, RightTab::LevelGen, "Level Gen");
                 ui.selectable_value(&mut self.right_tab, RightTab::Adversarial, "Adversarial");
+                ui.selectable_value(&mut self.right_tab, RightTab::Curriculum, "Curriculum");
                 let log_label = if self.store.log_messages.is_empty() {
                     "Logs".to_string()
                 } else {
@@ -494,18 +533,7 @@ impl eframe::App for App {
                     if let Some(level) =
                         level_gen_tab::draw_level_gen_panel(ui, &mut self.level_gen, &self.store.rows, self.ws_client.as_ref())
                     {
-                        // Load GA-generated level into maze panel
-                        self.gameplay = Some(GameplayState::new(level.clone()));
-                        if let Ok(full) =
-                            mummymaze::batch::analyze_level_full("generated", 0, &level)
-                        {
-                            self.generated_analysis = Some(full.analysis);
-                            if let Some(ref mut gv) = self.graph_view {
-                                gv.load_level(&level, usize::MAX, &full.graph, &full.chain);
-                            }
-                            self.set_graph(full.graph);
-                        }
-                        self.store.selected = None;
+                        self.load_generated_level("generated", level);
                     }
                 }
                 RightTab::Adversarial => {
@@ -514,17 +542,16 @@ impl eframe::App for App {
                         &mut self.adversarial,
                         self.ws_client.as_ref(),
                     ) {
-                        self.gameplay = Some(GameplayState::new(level.clone()));
-                        if let Ok(full) =
-                            mummymaze::batch::analyze_level_full("archive", 0, &level)
-                        {
-                            self.generated_analysis = Some(full.analysis);
-                            if let Some(ref mut gv) = self.graph_view {
-                                gv.load_level(&level, usize::MAX, &full.graph, &full.chain);
-                            }
-                            self.set_graph(full.graph);
-                        }
-                        self.store.selected = None;
+                        self.load_generated_level("archive", level);
+                    }
+                }
+                RightTab::Curriculum => {
+                    if let Some(level) = curriculum_tab::draw_panel(
+                        ui,
+                        &mut self.curriculum,
+                        self.ws_client.as_ref(),
+                    ) {
+                        self.load_generated_level("curriculum", level);
                     }
                 }
                 RightTab::Logs => {

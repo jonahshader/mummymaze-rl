@@ -577,7 +577,7 @@ fn draw_config_window(ui: &mut Ui, config: &mut AdversarialConfig, show: &mut bo
 }
 
 /// Draw GA fitness history.
-fn draw_ga_charts(ui: &mut Ui, ga_history: &[(u32, f64, f64)]) {
+pub(crate) fn draw_ga_charts(ui: &mut Ui, ga_history: &[(u32, f64, f64)]) {
     if ga_history.is_empty() {
         return;
     }

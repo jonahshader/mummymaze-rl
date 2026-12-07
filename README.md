@@ -40,9 +40,9 @@ uv run python -m src.train config/bc_default.py --epochs=20 --batch_size=2048 --
 uv run python -m src.train config/adversarial_default.py
 ```
 
-**`src/train/ws_server.py`** — JSON-over-WebSocket server for inference, training
-and adversarial loops. The viewer connects to it for its Training and Adversarial
-tabs and the agent probability overlay.
+**`src/train/ws_server.py`** — JSON-over-WebSocket server for inference, training,
+and the adversarial and curriculum loops. The viewer connects to it for its
+Training, Adversarial and Curriculum tabs and the agent probability overlay.
 
 ```bash
 uv run python -m src.train.ws_server --mazes mazes/ [--port 8765]
@@ -100,6 +100,27 @@ cargo run --manifest-path crates/mummymaze-viewer/Cargo.toml --release -- mazes/
 
 The model features need the WebSocket server running. The viewer reads its address
 from `MODEL_SERVER_URL` (default `ws://localhost:8765`).
+
+#### Curriculum training from the viewer
+
+From the repo root, start the server, then the viewer:
+
+```bash
+uv run python -m src.train.ws_server --mazes mazes/
+cargo run --manifest-path crates/mummymaze-viewer/Cargo.toml --release -- mazes/
+```
+
+Open the **Curriculum** tab, press **Configure** to check the settings (they default
+to run 2 of `docs/CURRICULUM_TRAINING.md`, writing to a new
+`checkpoints/curriculum-gs6-<timestamp>` directory), and press **Start**. The tab
+shows the round, the phase, the latest round and validation win probabilities, and
+plots validation win probability per epoch; click a generated level to play it.
+**Stop** ends the run within about an epoch or a GA generation.
+
+The run lives in the server process and is stopped if the viewer disconnects, by
+closing it or otherwise. Launch a long research run from the command line instead
+(`experiments/curriculum_gs6.py`, commands in `docs/CURRICULUM_TRAINING.md`), and
+browse its levels afterwards with `--levels <checkpoint-dir>/levels`.
 
 ## Tests
 

@@ -53,6 +53,7 @@ The goal metric is `curriculum/val_mean_win_prob` in wandb: mean win probability
 - `src/train/curriculum_loop.py` holds the loop, as `curriculum_loop()`, whose keyword arguments are the knobs. Its module docstring lists the events it reports through `on_event`, and its `stop_flag` ends a run between epochs or GA generations
 - `experiments/curriculum_gs6.py` is the command-line wrapper over it: its flags are the function's arguments, and the commands under *Runs* run through it
 - `src/train/ws_server.py` runs the same function for the viewer: a `curriculum` message carries its keyword arguments as `config` and starts it on a thread, its events come back as `curriculum_event` messages and its batch progress as `training_event`, and `stop_curriculum` or the viewer disconnecting sets its stop flag. It refuses a `checkpoint_dir` that exists and is not empty
+- The viewer's Curriculum tab (`crates/mummymaze-viewer/src/curriculum_tab.rs`) sends that message and shows the events; how to start a run from it is in the README, *Viewer*. A run started there lives in the server process and stops when the viewer disconnects, so a run meant to last hours is launched with the script
 - `src/train/ga.py` has `run_multi_ga` (N independent GAs, batched inference) and `run_ga` (a single GA)
 - `src/train/augment.py` adds GA levels to the dataset
 - `src/train/timer.py` has `SectionTimer`, whose per-section times are logged to wandb as `timing/*`
