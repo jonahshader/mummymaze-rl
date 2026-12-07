@@ -275,6 +275,11 @@ class WsHandler:
 
     def run_loop() -> None:
       try:
+        # Its levels and checkpoints would mix with an earlier run's, and a
+        # starting checkpoint could be overwritten.
+        ckpt_dir = config.get("checkpoint_dir")
+        if ckpt_dir is not None and ckpt_dir.exists() and any(ckpt_dir.iterdir()):
+          raise ValueError(f"checkpoint_dir {ckpt_dir} exists and is not empty")
         curriculum_loop(
           self.server.maze_dir,
           reporter=train_reporter,

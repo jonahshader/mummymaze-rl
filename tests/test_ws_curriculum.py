@@ -93,6 +93,16 @@ def test_bad_config_is_reported_as_error(tmp_path: Path) -> None:
   assert "no_such_knob" in last["event"]["message"]
 
 
+def test_non_empty_checkpoint_dir_is_refused(tmp_path: Path) -> None:
+  (tmp_path / "epoch001").mkdir()
+  config = {**TINY, "checkpoint_dir": str(tmp_path)}
+  messages, _ = asyncio.run(_serve_and_run(config))
+  last = messages[-1]
+  assert last["event"]["type"] == "error"
+  assert "not empty" in last["event"]["message"]
+  assert list(tmp_path.iterdir()) == [tmp_path / "epoch001"]
+
+
 def test_disconnect_stops_the_run(tmp_path: Path) -> None:
   """A run left behind by its viewer stops instead of running to the end."""
   config = {**TINY, "checkpoint_dir": str(tmp_path), "n_rounds": 50}
