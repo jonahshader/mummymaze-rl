@@ -103,3 +103,27 @@ def test_generate_random_solvable_none_means_default():
     5, grid_size=8, seed=3, mummy2_prob=None, gate_prob=None
   )
   assert [x.fingerprint() for x in a] == [x.fingerprint() for x in b]
+
+
+def test_mutate_gate_and_flip_weights():
+  """w_add_gate, w_remove_gate and w_flip each select their operator."""
+  zero = dict(
+    w_wall=0.0,
+    w_move_entity=0.0,
+    w_move_player=0.0,
+    w_add_entity=0.0,
+    w_remove_entity=0.0,
+    w_move_exit=0.0,
+    w_move_gate=0.0,
+    w_add_gate=0.0,
+    w_remove_gate=0.0,
+    w_flip=0.0,
+    extra_wall_prob=0.0,
+  )
+  levels = mummymaze_rust.generate_random_solvable(20, grid_size=6, seed=11)
+  flipped = mummymaze_rust.mutate_batch(levels, 0, **{**zero, "w_flip": 1.0})
+  assert [x.flip for x in flipped] == [not x.flip for x in levels]
+  added = mummymaze_rust.mutate_batch(levels, 0, **{**zero, "w_add_gate": 1.0})
+  assert all(x.has_gate for x in added)
+  removed = mummymaze_rust.mutate_batch(levels, 0, **{**zero, "w_remove_gate": 1.0})
+  assert not any(x.has_gate for x in removed)

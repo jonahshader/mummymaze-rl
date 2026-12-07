@@ -92,6 +92,12 @@ pub struct GaConfig {
     pub w_remove_entity: f64,
     pub w_move_exit: f64,
     pub w_move_gate: f64,
+    /// Add a gate+key pair to a level without one.
+    pub w_add_gate: f64,
+    /// Remove the gate+key pair.
+    pub w_remove_gate: f64,
+    /// Toggle red and white mummies.
+    pub w_flip: f64,
     /// Probability of an extra wall mutation after the primary mutation.
     pub extra_wall_prob: f64,
     /// Fitness expression (math formula over metric variables).
@@ -117,6 +123,9 @@ impl Default for GaConfig {
             w_remove_entity: 1.0,
             w_move_exit: 1.0,
             w_move_gate: 1.0,
+            w_add_gate: 0.5,
+            w_remove_gate: 0.5,
+            w_flip: 0.5,
             extra_wall_prob: 0.3,
             fitness_expr: fitness::PRESET_DEFAULT.to_string(),
             eval_batch_size: 4096,

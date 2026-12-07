@@ -368,6 +368,50 @@ pub fn mutate_gate(level: &Level, rng: &mut impl Rng) -> Option<Level> {
     Some(out)
 }
 
+/// Add a gate+key pair to a level without one, both on cells free of other
+/// entities. Returns None if the level already has a gate.
+pub fn mutate_add_gate(level: &Level, rng: &mut impl Rng) -> Option<Level> {
+    if level.has_gate {
+        return None;
+    }
+    let n = level.grid_size;
+    let mut occupied = occupied_cells(level, true);
+    // Gate must not be on the rightmost column (east edge would point off-grid)
+    let (gr, gc) = find_unoccupied_cell(n - 1, &occupied, rng)?;
+    occupied.insert((gr, gc));
+    let (kr, kc) = find_unoccupied_cell(n, &occupied, rng)?;
+
+    let mut out = level.clone();
+    out.has_gate = true;
+    out.gate_row = gr;
+    out.gate_col = gc;
+    out.key_row = kr;
+    out.key_col = kc;
+    repair_gate(&mut out);
+    Some(out)
+}
+
+/// Remove the gate+key pair. Returns None if the level has no gate.
+pub fn mutate_remove_gate(level: &Level) -> Option<Level> {
+    if !level.has_gate {
+        return None;
+    }
+    let mut out = level.clone();
+    out.has_gate = false;
+    out.gate_row = 99;
+    out.gate_col = 99;
+    out.key_row = 99;
+    out.key_col = 99;
+    Some(out)
+}
+
+/// Toggle red and white mummies (`flip`: red mummies move horizontally first).
+pub fn mutate_flip(level: &Level) -> Level {
+    let mut out = level.clone();
+    out.flip = !out.flip;
+    out
+}
+
 /// Repair invalid gate state after mutation/crossover.
 ///
 /// Fixes:
@@ -394,42 +438,46 @@ pub fn repair_gate(level: &mut Level) {
 }
 
 /// Apply a random mutation operator using weighted probabilities from config.
+///
+/// An operator that cannot apply (adding an entity or a gate the level already
+/// has, removing one it lacks) leaves the level unchanged.
 pub fn mutate_with_config(level: &Level, rng: &mut impl Rng, config: &GaConfig) -> Level {
-    let total = config.w_wall + config.w_move_entity + config.w_move_player
-        + config.w_add_entity + config.w_remove_entity + config.w_move_exit
-        + config.w_move_gate;
-    let r: f64 = rng.random::<f64>() * total;
-
-    let mut cumulative = config.w_wall;
-    let mut result = if r < cumulative {
-        mutate_wall(level, rng)
-    } else {
-        cumulative += config.w_move_entity;
-        if r < cumulative {
-            mutate_entity(level, rng)
-        } else {
-            cumulative += config.w_move_player;
-            if r < cumulative {
-                mutate_player(level, rng)
-            } else {
-                cumulative += config.w_add_entity;
-                if r < cumulative {
-                    mutate_add_entity(level, rng).unwrap_or_else(|| level.clone())
-                } else {
-                    cumulative += config.w_remove_entity;
-                    if r < cumulative {
-                        mutate_remove_entity(level, rng).unwrap_or_else(|| level.clone())
-                    } else {
-                        cumulative += config.w_move_exit;
-                        if r < cumulative {
-                            mutate_exit(level, rng)
-                        } else {
-                            mutate_gate(level, rng).unwrap_or_else(|| level.clone())
-                        }
-                    }
-                }
-            }
+    let weights = [
+        config.w_wall,
+        config.w_move_entity,
+        config.w_move_player,
+        config.w_add_entity,
+        config.w_remove_entity,
+        config.w_move_exit,
+        config.w_move_gate,
+        config.w_add_gate,
+        config.w_remove_gate,
+        config.w_flip,
+    ];
+    let total: f64 = weights.iter().sum();
+    let mut r: f64 = rng.random::<f64>() * total;
+    // Fall back to the last positive weight in case rounding leaves r >= total.
+    let mut op = weights.iter().rposition(|&w| w > 0.0);
+    for (i, &w) in weights.iter().enumerate() {
+        if r < w {
+            op = Some(i);
+            break;
         }
+        r -= w;
+    }
+
+    let mut result = match op {
+        Some(0) => mutate_wall(level, rng),
+        Some(1) => mutate_entity(level, rng),
+        Some(2) => mutate_player(level, rng),
+        Some(3) => mutate_add_entity(level, rng).unwrap_or_else(|| level.clone()),
+        Some(4) => mutate_remove_entity(level, rng).unwrap_or_else(|| level.clone()),
+        Some(5) => mutate_exit(level, rng),
+        Some(6) => mutate_gate(level, rng).unwrap_or_else(|| level.clone()),
+        Some(7) => mutate_add_gate(level, rng).unwrap_or_else(|| level.clone()),
+        Some(8) => mutate_remove_gate(level).unwrap_or_else(|| level.clone()),
+        Some(9) => mutate_flip(level),
+        _ => level.clone(),
     };
 
     if rng.random_bool(config.extra_wall_prob) {
@@ -504,5 +552,86 @@ mod tests {
         }
         let bad: Vec<_> = counts.iter().filter(|c| c.1 > 0).collect();
         assert!(bad.is_empty(), "player on exit (operator, count, of): {bad:?}");
+    }
+
+    #[test]
+    fn add_and_remove_gate() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let levels = seed_levels(6, 100);
+        let mut n_added = 0;
+        for l in &levels {
+            if l.has_gate {
+                assert!(mutate_add_gate(l, &mut rng).is_none());
+                let out = mutate_remove_gate(l).unwrap();
+                assert!(!out.has_gate);
+                assert_eq!((out.gate_row, out.gate_col, out.key_row, out.key_col), (99, 99, 99, 99));
+                assert!(mutate_remove_gate(&out).is_none());
+            } else {
+                assert!(mutate_remove_gate(l).is_none());
+                let out = mutate_add_gate(l, &mut rng).unwrap();
+                n_added += 1;
+                assert!(out.has_gate);
+                let n = out.grid_size;
+                assert!(out.gate_col < n - 1, "gate on the rightmost column");
+                assert_eq!(out.walls[(out.gate_col + out.gate_row * 10) as usize] & WALL_E, 0);
+                let gate = (out.gate_row, out.gate_col);
+                let key = (out.key_row, out.key_col);
+                assert_ne!(gate, key);
+                let occupied = occupied_cells(l, true);
+                assert!(!occupied.contains(&gate) && !occupied.contains(&key));
+            }
+        }
+        assert!(n_added > 20);
+    }
+
+    #[test]
+    fn flip_toggles() {
+        let l = &seed_levels(6, 1)[0];
+        assert_eq!(mutate_flip(l).flip, !l.flip);
+        assert_eq!(mutate_flip(&mutate_flip(l)).flip, l.flip);
+    }
+
+    /// From a bare level (one mummy, no extras, white), mutation alone reaches
+    /// every composition the real levels have: second mummy, scorpion, 0 to 2
+    /// traps, gate, red.
+    #[test]
+    fn mutation_reaches_every_composition() {
+        let config = RandomLevelConfig {
+            mummy2_prob: 0.0,
+            scorpion_prob: 0.0,
+            trap1_prob: 0.0,
+            gate_prob: 0.0,
+            flip_prob: 0.0,
+            ..RandomLevelConfig::for_grid_size(6)
+        };
+        let mut level = generate_random_solvable(&mut StdRng::seed_from_u64(0), &config).unwrap();
+        let ga = GaConfig::default();
+        let mut rng = StdRng::seed_from_u64(2);
+        let mut seen = HashSet::new();
+        for _ in 0..20_000 {
+            level = mutate_with_config(&level, &mut rng, &ga);
+            seen.insert((level.has_mummy2, level.has_scorpion, level.trap_count, level.has_gate, level.flip));
+        }
+        assert_eq!(seen.len(), 2 * 2 * 3 * 2 * 2, "seen: {seen:?}");
+    }
+
+    /// Each new weight alone selects its operator.
+    #[test]
+    fn dispatcher_selects_gate_and_flip_operators() {
+        let zero = GaConfig {
+            w_wall: 0.0, w_move_entity: 0.0, w_move_player: 0.0, w_add_entity: 0.0,
+            w_remove_entity: 0.0, w_move_exit: 0.0, w_move_gate: 0.0, w_add_gate: 0.0,
+            w_remove_gate: 0.0, w_flip: 0.0, extra_wall_prob: 0.0,
+            ..GaConfig::default()
+        };
+        let mut rng = StdRng::seed_from_u64(3);
+        for l in &seed_levels(6, 50) {
+            let flipped = mutate_with_config(l, &mut rng, &GaConfig { w_flip: 1.0, ..zero.clone() });
+            assert_eq!(flipped.flip, !l.flip);
+            let added = mutate_with_config(l, &mut rng, &GaConfig { w_add_gate: 1.0, ..zero.clone() });
+            assert!(added.has_gate);
+            let removed = mutate_with_config(l, &mut rng, &GaConfig { w_remove_gate: 1.0, ..zero.clone() });
+            assert!(!removed.has_gate);
+        }
     }
 }
