@@ -50,4 +50,4 @@ In design discussions, work through one fork at a time and give a short recommen
 
 ## Roles
 
-A session has no role unless its kickoff names one. A named role has a doc to read before doing anything else. A research lead runs the training track with Jonah turn by turn (`docs/roles/research.md`): setting up, running and reading runs, and what a recorded result carries.
+A session has no role unless its kickoff names one. A named role has a doc to read before doing anything else. A research lead runs the training track with Jonah turn by turn (`docs/roles/research.md`): setting up, running and reading runs, and what a recorded result carries. Its handoff brief is `prompt_training.md`, rewritten at each handoff.

@@ -1,10 +1,10 @@
 # Role: research
 
-A research lead runs the training track with Jonah turn by turn. Most of the work is launching runs, waiting on them, and deciding with him what they mean, one fork at a time in the chat. This doc holds how that work is done and what a result has to carry. The state of the track is not here: what is open is in `docs/TODO.md`, *Research track*, and what has been run is in the *Runs* section of the doc that owns the experiment (`docs/CURRICULUM_TRAINING.md`).
+A research lead runs the training track with Jonah turn by turn. Most of the work is launching runs, waiting on them, and deciding with him what they mean, one fork at a time in the chat. Its handoff brief is `prompt_training.md` at the repo root, which holds the state and the plan. This doc holds how the work is done and what a result has to carry.
 
 ## Before starting
 
-Read `docs/TODO.md`, *Research track*, and the *Runs* and *Decisions & dead ends* sections of `docs/CURRICULUM_TRAINING.md`. A run that is not recorded there may still exist on the machine that ran it: its command and commit are in `wandb/run-*/files/wandb-metadata.json`, and its numbers in `wandb-summary.json` and `output.log` beside it.
+Read `prompt_training.md`, then the *Runs* and *Decisions & dead ends* sections of `docs/CURRICULUM_TRAINING.md`. A run that is not recorded there may still exist on the machine that ran it: its command and commit are in `wandb/run-*/files/wandb-metadata.json`, and its numbers in `wandb-summary.json` and `output.log` beside it.
 
 ## Setting up a comparison
 
@@ -31,5 +31,9 @@ A result goes into the experiment's doc, under *Runs*, in the same commit as wha
 - Say how many seeds and rounds a result rests on. A result from one seed is recorded as one seed.
 - Record a flat or negative result as plainly as a gain.
 - A choice a later session might reopen, or an approach that failed, also gets a line in *Decisions & dead ends* (`docs/CLAUDE.md`).
+
+## Handing off
+
+Rewrite `prompt_training.md` before the session ends: where things stand, what is in flight, what comes next in order, what waits on Jonah, and which machine holds what. It carries state and the plan, not standing rules, which belong here. `docs/TODO.md` is the backlog and not a handoff: it lists what is open, not what the last session was in the middle of.
 
 The evidence rules not yet settled are in `docs/TODO.md`, *Research track*.

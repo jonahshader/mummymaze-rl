@@ -6,6 +6,8 @@ Every file here has a job. Keep each one current as you change the code it descr
 
 A design still being worked out across sessions goes in a `docs/scratch_<topic>.md` file: tracked so it survives a machine move, but not indexed here and not authoritative. As the design lands, its durable parts move into the indexed doc or the code, and the scratch file is deleted.
 
+`prompt_training.md`, at the repo root, belongs to the same working tier. It is the training track's handoff brief: the state and the plan for the next session, rewritten at each handoff (`roles/research.md`, *Handing off*).
+
 A doc that accumulates decisions ends with an append-only *Decisions & dead ends* section of dated one-liners. The body states each rule in the present tense and the section holds only why. An entry belongs there if it is a choice a future session might reopen, with the reason, or an approach that was tried and rejected, with how it failed.
 
 ## Index
