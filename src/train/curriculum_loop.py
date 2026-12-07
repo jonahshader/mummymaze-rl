@@ -86,22 +86,22 @@ def curriculum_loop(
   maze_dir: Path = Path("mazes"),
   *,
   seed: int = 0,
-  n_rounds: int = 10,
+  n_rounds: int = 200,
   epochs_per_eval: int = 1,
-  win_prob_threshold: float = 0.80,
-  max_epochs_per_round: int = 20,
-  target_log_wp: float = -1.0,
-  n_random_levels: int = 100,
-  ga_generations: int = 50,
-  ga_pop_size: int = 64,
-  n_ga_runs: int = 32,
+  win_prob_threshold: float = 0.75,
+  max_epochs_per_round: int = 50,
+  target_log_wp: float = -0.3,
+  n_random_levels: int = 1024,
+  ga_generations: int = 20,
+  ga_pop_size: int = 16,
+  n_ga_runs: int = 64,
   ga_structure_weight: float = 1.0,
   ga_carry_over: bool = True,
   holdout_frac: float = 0.25,
   real_replay_ratio: float = 1.0,
   dihedral_augment: bool = True,
   state_weighting: str = "uniform",
-  batch_size: int = 1024,
+  batch_size: int = 2048,
   lr: float = 3e-4,
   weight_decay: float = 0.01,
   arch: str = "cnn",
@@ -113,7 +113,13 @@ def curriculum_loop(
   on_event: EventFn | None = None,
   stop_flag: threading.Event | None = None,
 ) -> None:
-  """Run curriculum training. Defaults are `experiments/curriculum_gs6.py`'s.
+  """Run curriculum training.
+
+  The defaults are the recommended settings, and those of
+  `experiments/curriculum_gs6.py` and the viewer's Curriculum tab: run 2's
+  sizes (docs/CURRICULUM_TRAINING.md), which every run since has used. The
+  model is the exception: `arch`, `hparams` and `checkpoint` are the
+  caller's, and must agree with each other.
 
   `max_epochs_per_round` counts evaluations: each one follows
   `epochs_per_eval` epochs of training.

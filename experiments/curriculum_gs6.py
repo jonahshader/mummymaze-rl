@@ -22,20 +22,20 @@ def main() -> None:
   parser = argparse.ArgumentParser(description="Curriculum training on gs=6")
   parser.add_argument("--maze-dir", type=Path, default=Path("mazes"))
   parser.add_argument("--seed", type=int, default=0)
-  parser.add_argument("--n-rounds", type=int, default=10)
+  parser.add_argument("--n-rounds", type=int, default=200)
   parser.add_argument("--epochs-per-eval", type=int, default=1)
-  parser.add_argument("--win-prob-threshold", type=float, default=0.80)
-  parser.add_argument("--max-epochs-per-round", type=int, default=20)
+  parser.add_argument("--win-prob-threshold", type=float, default=0.75)
+  parser.add_argument("--max-epochs-per-round", type=int, default=50)
   parser.add_argument(
     "--target-log-wp",
     type=float,
-    default=-1.0,
+    default=-0.3,
     help="Target log10(policy_win_prob) for GA fitness",
   )
-  parser.add_argument("--n-random-levels", type=int, default=100)
-  parser.add_argument("--ga-generations", type=int, default=50)
-  parser.add_argument("--ga-pop-size", type=int, default=64, help="Per-run pop size")
-  parser.add_argument("--n-ga-runs", type=int, default=32)
+  parser.add_argument("--n-random-levels", type=int, default=1024)
+  parser.add_argument("--ga-generations", type=int, default=20)
+  parser.add_argument("--ga-pop-size", type=int, default=16, help="Per-run pop size")
+  parser.add_argument("--n-ga-runs", type=int, default=64)
   parser.add_argument(
     "--ga-structure-weight",
     type=float,
@@ -74,7 +74,7 @@ def main() -> None:
     "adjoint of its level's win-probability solve, recomputed every epoch "
     "(lambda)",
   )
-  parser.add_argument("--batch-size", type=int, default=1024)
+  parser.add_argument("--batch-size", type=int, default=2048)
   parser.add_argument("--lr", type=float, default=3e-4)
   parser.add_argument("--weight-decay", type=float, default=0.01)
   parser.add_argument("--arch", type=str, default="cnn")

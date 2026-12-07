@@ -62,6 +62,8 @@ The goal metric is `curriculum/val_mean_win_prob` in wandb: mean win probability
 
 Each setting named above has a value that turns it off, listed in `curriculum_loop()`'s docstring; all off, with `--weight-decay 0`, is the loop as runs 1 to 3 ran it. A run writes its settings to `<checkpoint-dir>/curriculum_config.json` and to the wandb run's config.
 
+The defaults of `curriculum_loop()`, of the script's flags and of the viewer's Curriculum tab are the same recommended settings: run 2's sizes, a 50% target and a 0.75 threshold, with `lr` 3e-4. The model is not defaulted alike: the function and the script build a `cnn` from scratch unless given `--arch`, `--hparams` and `--checkpoint`, as the commands under *Runs* are, and the tab fills in the `resnet-attn` checkpoint.
+
 ### Code
 - `src/train/curriculum_loop.py` holds the loop, as `curriculum_loop()`, whose keyword arguments are the knobs. Its module docstring lists the events it reports through `on_event`, and its `stop_flag` ends a run between epochs or GA generations
 - `experiments/curriculum_gs6.py` is the command-line wrapper over it: its flags are the function's arguments, and the commands under *Runs* run through it
@@ -181,4 +183,5 @@ Limits: three seeds, 16 epochs, one checkpoint, one machine. Training is not rep
 - 2026-12-07: The threshold is read on held-out levels of the round. On the levels just trained on it was met in one or two epochs by memorizing them.
 - 2026-12-07: Real training levels are replayed. The claim "learned from generated levels alone" was already lost to the BC-pretrained start, and without replay the loop gave up most of its gain (the comparison above).
 - 2026-12-07: λ-weighted BC was tried and left off: it lowered validation by 0.018 over three seeds. The adjoint solve also breaks down where the policy loops (sums near -1e27 on 2 of 272 levels under the starting checkpoint); such levels fall back to uniform weights.
+- 2026-12-07: The defaults of `curriculum_loop()` and the script became the recommended settings the viewer's tab already had. Until then a script run with no flags aimed at a 10% win probability, the target run 1 fell behind on, with 32 GA runs of 64 for 50 generations; every recorded run had passed its sizes by flag. Whether 50% is the right target is still open (`TODO.md`).
 - 2026-12-07: A fixed floor on solution length and state count, and the MAP-Elites archive, were considered for the GA and not built: aiming each run at one real level's size gives the real spread of sizes directly.
