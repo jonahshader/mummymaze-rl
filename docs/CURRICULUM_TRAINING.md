@@ -54,6 +54,7 @@ The goal metric is `curriculum/val_mean_win_prob` in wandb: mean win probability
 - **Random levels have the real levels' make-up.** The generator draws wall density and the rates of a second mummy, scorpion, traps, gate and red mummies from the real levels of the grid size (`RandomLevelConfig::for_grid_size`), and mutation can add or remove any of them.
 - **The threshold is read on held-out levels.** A quarter of a round's levels are kept out of training until the next round, and the round ends when the model wins those (`holdout_frac`). On the levels just trained on, the threshold is met in one or two epochs by memorizing them.
 - **Real training levels are replayed.** Each epoch adds a fresh sample of real training states the size of the GA training set (`real_replay_ratio`). The starting checkpoint was trained on those levels, so GA levels alone pull the model off them; the validation levels stay unseen either way.
+- **Every state counts the same in the loss.** `state_weighting="lambda"` instead weights each GA state by its expected visits under the current policy (`src/train/lambda_weights.py`). It is off: it lowered validation in every seed of the comparison below.
 - **Rotations and mirrors.** Each GA level is trained on with its dihedral variants (`dihedral_augment`).
 - **Constant learning rate, AdamW.** The dataset size changes each round, so a cosine schedule doesn't apply.
 - **Accumulate levels.** The model trains on all past rounds, to prevent forgetting.
@@ -68,13 +69,14 @@ Each setting named above has a value that turns it off, listed in `curriculum_lo
 - The viewer's Curriculum tab (`crates/mummymaze-viewer/src/curriculum_tab.rs`) sends that message and shows the events; how to start a run from it is in the README, *Viewer*. A run started there lives in the server process and stops when the viewer disconnects, so a run meant to last hours is launched with the script
 - `src/train/ga.py` has `run_multi_ga` (N independent GAs, batched inference) and `run_ga` (a single GA)
 - `src/train/augment.py` adds GA levels to the dataset
+- `src/train/lambda_weights.py` computes the optional λ state weights, aligned to the dataset's rows by passing each level's own rows to the Rust adjoint solve
 - `src/train/timer.py` has `SectionTimer`, whose per-section times are logged to wandb as `timing/*`
 - The Rust crate does level mutation and crossover, BFS solving, state graphs and Markov win probability
 - Each round's GA levels are saved as JSONL in `<checkpoint-dir>/levels/`; browse them with the viewer's `--levels` flag
 
 ## Runs
 
-Both runs are on the wandb project `mummymaze-curriculum`, one seed each, on the RTX 5090 desktop. Checkpoints and logs are on that machine only. Open work that follows from them is in `TODO.md`.
+Runs 1 to 3 are on the wandb project `mummymaze-curriculum`, one seed each, on the RTX 5090 desktop. Checkpoints and logs are on that machine only. Their validation numbers are in the measure of the time, which left out unwinnable levels (see below). Open work that follows from them is in `TODO.md`.
 
 ### Run 1 (2026-03-28, commit `1a32e9d`, wandb `904u46d5`): the curriculum outpaced the model
 
@@ -113,6 +115,59 @@ uv run python -m experiments.curriculum_gs6 \
 
 The run was stopped during round 3's GA phase, 51 minutes in. Validation held at 0.78 to 0.81 where run 1 had already dropped to 0.65 by its round 3, but it showed no upward trend either. A round took about 10 minutes, of which the GA phase was 510 to 560 s, training about 42 s and the two evals about 40 s together.
 
+### Run 3 (2026-12-06, commit `ab8b10c`, wandb `dx9p0oze`): drifted down, stopped by hand
+
+Started from the viewer's Curriculum tab at its defaults of the time, which were run 2's settings; a viewer-started run of that commit did not record its settings, so this rests on Jonah not having changed them. Checkpoints in `checkpoints/curriculum-gs6-20261207-045433` on the desktop. It is the first run on the jitted GA: rounds took about 30 s.
+
+Validation went from 0.83 after the first epoch to 0.75 when it was stopped in round 14, after 24 epochs and 7 minutes, in the measure of the time (see below). Every round met its threshold in one or two epochs.
+
+### The numbers above leave out levels the policy cannot win
+
+Until 2026-12-07 the loop averaged win probability over the levels with a win probability above 0, so every validation number quoted for runs 1 to 3 is too high, by an amount that changes from checkpoint to checkpoint. Their saved checkpoints, rated again on the 176 validation levels counting an unwinnable level as 0 (desktop, 2026-12-07):
+
+| | Start | First epoch | Last checkpoint | As quoted above |
+|---|---|---|---|---|
+| Starting checkpoint `epoch050` | 0.773 (12 unwinnable) | | | 0.829 |
+| Run 1 | | 0.742 | 0.522 after 229 epochs | 0.78 → 0.55 |
+| Run 2 | | 0.783 | 0.758 after 11 epochs (round ends 0.776, 0.760, 0.743, 0.758) | 0.81 → 0.79 |
+| Run 3 | | 0.781 | 0.716 after 24 epochs | 0.83 → 0.75 |
+
+The conclusions stand: run 1 fell, run 2 was flat to slightly down, run 3 drifted down. All three ended below the 0.773 they started from. The number of unwinnable levels is 8 to 10 in every later checkpoint, and moves by one with float round-off (a CPU rating of `epoch050` gives 11 and 0.777).
+
+### Comparison of the loop's changes (2026-12-07, commits `e4beec2` to `38c9adf`, desktop)
+
+What each change of 2026-12-07 is worth, from the same checkpoint with everything else equal. Each run is 4 rounds of 4 epochs with the threshold set out of reach, so every run trains exactly 16 epochs:
+
+```
+uv run python -m experiments.curriculum_gs6 \
+  --checkpoint checkpoints/resnet-attn-width4/epoch050 \
+  --arch resnet-attn --hparams '{"attn_res": true, "width": 4}' \
+  --n-ga-runs 64 --ga-pop-size 16 --ga-generations 20 --n-random-levels 1024 \
+  --batch-size 2048 --target-log-wp -0.3 --lr 3e-4 \
+  --win-prob-threshold 1.1 --n-rounds 4 --max-epochs-per-round 4 --seed <0|1|2> <arm's flags>
+```
+
+Validation win probability counting unwinnable levels, mean of the last 4 epochs, against a baseline of 0.773 before any training. No wandb; logs were in a scratch directory and are not kept.
+
+| Arm | Flags added | Seed 0 | Seed 1 | Seed 2 | Mean |
+|---|---|---|---|---|---|
+| All changes | none | 0.811 | 0.806 | 0.797 | 0.805 |
+| Old GA, new training | `--ga-structure-weight 0 --no-ga-carry-over` | 0.791 | 0.791 | 0.799 | 0.794 |
+| Real levels only, same steps | (a script, not the loop: 16 epochs of the first arm's sizes, drawn from the real training split) | 0.784 | 0.790 | 0.790 | 0.788 |
+| All changes, λ-weighted | `--state-weighting lambda` | 0.793 | 0.780 | 0.787 | 0.786 |
+| All changes but replay | `--real-replay-ratio 0` | 0.776 | 0.776 | 0.785 | 0.779 |
+| None of the changes | the two GA flags and `--holdout-frac 0 --real-replay-ratio 0 --no-dihedral-augment --weight-decay 0` | 0.773 | 0.758 | 0.750 | 0.760 |
+
+- **With all the changes the loop ends above where it started, in every seed**: +0.032 on average. No earlier run did.
+- **The generated levels add something real levels alone do not.** The same number of steps on real training levels only gives +0.015, and every seed of the full loop is above every seed of that control. The margin is 0.017 on three seeds and 16 epochs: enough to say the direction, not the size.
+- **Replay is the largest single piece** (0.805 with it, 0.779 without), and the new GA is worth about 0.011 on top of the new training (0.805 against 0.794), with the seeds' ranges just apart.
+- **The loop as it was loses ground even at this learning rate** (0.760), and its seeds spread the most.
+- **λ weighting hurt** in every seed, by 0.018 on average. About three quarters of GA states sit at the weight floor under it.
+- **GA levels are now the size of real ones in states but not in length**: a median of 10 to 16 moves and 100 to 116 states with the new GA, against 6 to 9 moves and 44 to 70 states with the old one on the new generator, 4 and 30 for random levels of the old generator, and 20 and 107 for real levels.
+- **The held-out round win probability stays well under the 0.75 threshold** for the whole 16 epochs (0.50 to 0.64 at the end) while the trained levels pass 0.85, so at these settings a round would run to its epoch cap.
+
+Limits: three seeds, 16 epochs, one checkpoint, one machine. Training is not repeatable to the last digit at a fixed seed on this GPU, so a seed's number moves a little run to run. The arms differ in how many states an epoch has (rotations and replay multiply it), so "16 epochs" is not the same number of gradient steps in every arm; the real-levels-only control matches the first arm's steps exactly. The "old GA" arms still use the new random-level generator, which is not switchable.
+
 ## Decisions & dead ends
 
 - 2026-03-27: Train on GA levels only and hold every real level out, so that validation on real levels measures generalization and not memorization.
@@ -120,3 +175,10 @@ The run was stopped during round 3's GA phase, 51 minutes in. Validation held at
 - 2026-03-28: The threshold moved from the real validation set to the current round's GA levels. In run 1 the real-level threshold of 0.90 was never met, so every round ran to its epoch cap while validation fell.
 - 2026-03-28: One GA with a large population was replaced by many small independent GAs, keeping the best of each. A converged population yields near-clones that all exploit the same weakness.
 - 2026-12-06: The GA's policy forward is jitted with padded, fixed shapes. Unjitted, JAX recompiled the network for each generation's odd-sized last chunk: 24 to 28 s a generation at run 2's settings, against 0.75 s now (20 generations in 16 s, one seed of timing on the desktop). Policy win probabilities moved by up to 0.003 on 11 of 1,024 random levels against the old path, mean 0.00004. That is float32 round-off, not a change in what is computed: the old batched path and the per-level path differ from each other by as much on the same levels, whose logits span -70 to 140. A run's GA therefore selects slightly different levels than it would have before, and a win probability is good to about two decimal places.
+- 2026-12-07: The validation and round means count a level the policy cannot win as 0. Leaving such levels out inflated every number and, since their count changes, bent the trends (found by Gemini's review, `scratch_curriculum_review.md`).
+- 2026-12-07: Each GA run aims at one real level's solution length and state count and carries its population between rounds; random levels take the real levels' make-up. On policy win probability alone, from fresh random levels each round, a GA returned levels of 4 moves and 30 states: the loop was not a curriculum.
+- 2026-12-07: The random generator draws a level's entities once and retries only its layout. Redrawing everything until solvable made a second mummy 0.11 rarer than asked, because levels with fewer enemies are solvable more often.
+- 2026-12-07: The threshold is read on held-out levels of the round. On the levels just trained on it was met in one or two epochs by memorizing them.
+- 2026-12-07: Real training levels are replayed. The claim "learned from generated levels alone" was already lost to the BC-pretrained start, and without replay the loop gave up most of its gain (the comparison above).
+- 2026-12-07: λ-weighted BC was tried and left off: it lowered validation by 0.018 over three seeds. The adjoint solve also breaks down where the policy loops (sums near -1e27 on 2 of 272 levels under the starting checkpoint); such levels fall back to uniform weights.
+- 2026-12-07: A fixed floor on solution length and state count, and the MAP-Elites archive, were considered for the GA and not built: aiming each run at one real level's size gives the real spread of sizes directly.
