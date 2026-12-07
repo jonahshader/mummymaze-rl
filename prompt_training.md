@@ -6,14 +6,14 @@ Results and evidence: `docs/CURRICULUM_TRAINING.md`, *Runs*, *Comparison of the 
 
 ## The goal
 
-In Jonah's order (`docs/IDEAS.md`): first a training process and architecture that produce models which experience level difficulty the way humans do; second, levels that are hard for humans without gimmicks. For now the work is improving the existing design, the curriculum, not changing the goal. Its test is the model's mean win probability on the 176 held-out real gs=6 levels (`curriculum/val_mean_win_prob`), counting a level it cannot win as 0, read against the starting checkpoint's 0.773.
+In Jonah's order (`docs/IDEAS.md`): first a training process and architecture that produce models which experience level difficulty the way humans do; second, levels that are hard for humans without gimmicks. For now the work is improving the existing design, the curriculum, not changing the goal. Its test is the model's mean win probability on the 168 solvable held-out real gs=6 levels (`curriculum/val_mean_win_prob`), counting a level it cannot win as 0, read against the starting checkpoint's 0.773.
 
 ## Where things stand
 
 - **The loop was rebuilt on 2026-12-07** after a review found it was not a curriculum: its levels did not get harder and were a third the size of real ones, its metric left out unwinnable levels, and training on generated levels alone pulled the model off the real ones. What changed is in `CURRICULUM_TRAINING.md`, *Design*; each change has a flag that turns it off.
-- **It now ends above where it started, which no earlier run did.** Over three seeds of 16 epochs from `epoch050`: 0.805 with all changes, 0.788 for the same steps on real levels only, 0.760 for the loop as it was, against the 0.773 baseline. Replay of real levels is the largest single piece; the new GA adds about 0.011 on top. These are short runs: the direction is established, the size is not.
+- **It now ends above where it started, which no earlier run did.** Over three seeds of 16 epochs from `epoch050`: 0.843 with all changes, 0.826 for the same steps on real levels only, 0.796 for the loop as it was, against the 0.810 baseline. Replay of real levels is the largest single piece; the new GA adds about 0.011 on top. These are short runs: the direction is established, the size is not.
 - **λ-weighted BC was built and is off**: it lowered validation in every seed.
-- **Runs 1 to 3 all ended below their start** once their checkpoints were rated with unwinnable levels counted (0.52, 0.76, 0.72).
+- **Runs 1 to 3 all ended below their start** once their checkpoints were rated with unwinnable levels counted (0.55, 0.79, 0.75).
 - **32 epochs gained nothing over 16**, in one seed an arm of a pacing sweep stopped early (`CURRICULUM_TRAINING.md`, *Pacing sweep*). The next experiment is a fixed epoch budget with prioritised sampling (`docs/TODO.md`), ahead of the long run in *Next* below.
 - **Speed**: a 16-epoch run at run 2's sizes takes 4 to 8 minutes on the desktop. A round's GA is about 30 s, and an epoch grows from about 2 s to 8 s as levels accumulate (rotations and replay make an epoch about 180,000 states by round 3).
 - **The viewer's Curriculum tab** runs the same loop, with the new settings and a baseline line on its plot. It has been compiled and unit-tested, and Jonah ran run 3 from an earlier version of it; the current version has not been seen on screen.

@@ -15,9 +15,11 @@ Design, and the commands and results of past runs: docs/CURRICULUM_TRAINING.md.
 Run from the command line by `experiments/curriculum_gs6.py`, and from the
 viewer through `ws_server.py`'s `curriculum` message.
 
-A mean win prob counts a level the policy cannot win at all as 0. The
-`*_nonzero` fields leave such levels out, as every number recorded before
-2026-12-07 did, and exist only to compare with those.
+The validation levels are the real validation split's levels that have a
+solution (168 of 176 at grid size 6). A mean win prob counts a level the
+policy cannot win at all as 0. The `*_nonzero` fields leave such levels out,
+as every number recorded before 2026-12-07 did, and exist only to compare
+with those.
 
 Events passed to `on_event` (plain JSON-serializable dicts, keyed by "type"):
   phase           round (None before round 0), phase: "initial_levels" |
@@ -268,8 +270,14 @@ def curriculum_loop(
     real_ds = session.datasets[grid_size]
     bank = real_ds.bank
     real_sources = session.sources[grid_size]
-    val_levels_gs6 = _real_levels(real_sources, bank.val_indices, maze_dir)
-    print(f"Validation set: {len(val_levels_gs6)} real gs={grid_size} levels")
+    # A level with no solution scores 0 under any policy, so it is left out
+    # of the validation set: the bank keeps such levels, with no states.
+    val_split = _real_levels(real_sources, bank.val_indices, maze_dir)
+    val_levels_gs6 = [lev for lev in val_split if mummymaze_rust.solve(lev) is not None]
+    print(
+      f"Validation set: {len(val_levels_gs6)} real gs={grid_size} levels "
+      f"({len(val_split) - len(val_levels_gs6)} with no solution left out)"
+    )
     real_train_states = np.flatnonzero(np.asarray(real_ds.train_mask))
 
     # The working dataset keeps the real states, with none marked as

@@ -45,7 +45,7 @@ Outer loop (rounds):
   Log real validation win prob for monitoring (not used for stopping)
 ```
 
-The goal metric is `curriculum/val_mean_win_prob` in wandb: mean win probability on the 176 held-out real gs=6 levels, read against the baseline. A level the policy cannot win at all counts as 0. Eight of the 176 have no solution at all (BFS finds none; 68 of the 1,588 training levels likewise), so the metric cannot pass 0.955, and a reading of 0.807 is 0.845 of the 168 that can be won. `curriculum/val_mean_win_prob_nonzero` leaves such levels out, as every number recorded before 2026-12-07 did, and exists only to compare with those; `curriculum/n_val_zero` counts them. `curriculum/round_mean_win_prob` is the stopping metric, on levels from the same GA that the model has not trained on, and `curriculum/round_train_win_prob` is the same on the round's training levels.
+The goal metric is `curriculum/val_mean_win_prob` in wandb: mean win probability on the 168 held-out real gs=6 levels that have a solution, read against the baseline. The validation split has 176 levels; BFS finds no solution for 8 of them (and for 68 of the 1,588 training levels), and those are left out, since they score 0 under any policy. A level the policy cannot win at all counts as 0. `curriculum/val_mean_win_prob_nonzero` leaves such levels out, as every number recorded before 2026-12-07 did, and exists only to compare with those; `curriculum/n_val_zero` counts them. `curriculum/round_mean_win_prob` is the stopping metric, on levels from the same GA that the model has not trained on, and `curriculum/round_train_win_prob` is the same on the round's training levels.
 
 ### Design
 - **Multi-GA for diversity.** N independent GA populations step in lockstep, with inference batched across all of them. One level from each run is kept, so a round gets N different levels instead of N near-clones from one converged population.
@@ -125,16 +125,16 @@ Validation went from 0.83 after the first epoch to 0.75 when it was stopped in r
 
 ### The numbers above leave out levels the policy cannot win
 
-Until 2026-12-07 the loop averaged win probability over the levels with a win probability above 0, so every validation number quoted for runs 1 to 3 is too high, by an amount that changes from checkpoint to checkpoint. Their saved checkpoints, rated again on the 176 validation levels counting an unwinnable level as 0 (desktop, 2026-12-07):
+Until 2026-12-07 the loop averaged win probability over the levels with a win probability above 0, so every validation number quoted for runs 1 to 3 is too high, by an amount that changes from checkpoint to checkpoint. Their saved checkpoints, rated again counting an unwinnable level as 0 (desktop, 2026-12-07; restated over the 168 solvable validation levels, see *Decisions & dead ends*):
 
 | | Start | First epoch | Last checkpoint | As quoted above |
 |---|---|---|---|---|
-| Starting checkpoint `epoch050` | 0.773 (12 unwinnable) | | | 0.829 |
-| Run 1 | | 0.742 | 0.522 after 229 epochs | 0.78 → 0.55 |
-| Run 2 | | 0.783 | 0.758 after 11 epochs (round ends 0.776, 0.760, 0.743, 0.758) | 0.81 → 0.79 |
-| Run 3 | | 0.781 | 0.716 after 24 epochs | 0.83 → 0.75 |
+| Starting checkpoint `epoch050` | 0.810 (4 unwinnable) | | | 0.829 |
+| Run 1 | | 0.777 | 0.547 after 229 epochs | 0.78 → 0.55 |
+| Run 2 | | 0.820 | 0.794 after 11 epochs (round ends 0.813, 0.796, 0.778, 0.794) | 0.81 → 0.79 |
+| Run 3 | | 0.818 | 0.750 after 24 epochs | 0.83 → 0.75 |
 
-The conclusions stand: run 1 fell, run 2 was flat to slightly down, run 3 drifted down. All three ended below the 0.773 they started from. The number of unwinnable levels is 8 to 10 in every later checkpoint, and moves by one with float round-off (a CPU rating of `epoch050` gives 11 and 0.777).
+The conclusions stand: run 1 fell, run 2 was flat to slightly down, run 3 drifted down. All three ended below the 0.810 they started from. The number of unwinnable levels is 0 to 2 in every later checkpoint, and moves by one with float round-off (a CPU rating of `epoch050` gives 3 and 0.814).
 
 ### Comparison of the loop's changes (2026-12-07, commits `e4beec2` to `38c9adf`, desktop)
 
@@ -149,22 +149,22 @@ uv run python -m experiments.curriculum_gs6 \
   --win-prob-threshold 1.1 --n-rounds 4 --max-epochs-per-round 4 --seed <0|1|2> <arm's flags>
 ```
 
-Validation win probability counting unwinnable levels, mean of the last 4 epochs, against a baseline of 0.773 before any training. No wandb; logs were in a scratch directory and are not kept.
+Validation win probability counting unwinnable levels, mean of the last 4 epochs, against a baseline of 0.810 before any training. No wandb; logs were in a scratch directory and are not kept.
 
 | Arm | Flags added | Seed 0 | Seed 1 | Seed 2 | Mean |
 |---|---|---|---|---|---|
-| All changes | none | 0.811 | 0.806 | 0.797 | 0.805 |
-| Old GA, new training | `--ga-structure-weight 0 --no-ga-carry-over` | 0.791 | 0.791 | 0.799 | 0.794 |
-| Real levels only, same steps | (a script, not the loop: 16 epochs of the first arm's sizes, drawn from the real training split) | 0.784 | 0.790 | 0.790 | 0.788 |
-| All changes, λ-weighted | `--state-weighting lambda` | 0.793 | 0.780 | 0.787 | 0.786 |
-| All changes but replay | `--real-replay-ratio 0` | 0.776 | 0.776 | 0.785 | 0.779 |
-| None of the changes | the two GA flags and `--holdout-frac 0 --real-replay-ratio 0 --no-dihedral-augment --weight-decay 0` | 0.773 | 0.758 | 0.750 | 0.760 |
+| All changes | none | 0.850 | 0.844 | 0.835 | 0.843 |
+| Old GA, new training | `--ga-structure-weight 0 --no-ga-carry-over` | 0.829 | 0.829 | 0.837 | 0.832 |
+| Real levels only, same steps | (a script, not the loop: 16 epochs of the first arm's sizes, drawn from the real training split) | 0.821 | 0.828 | 0.828 | 0.826 |
+| All changes, λ-weighted | `--state-weighting lambda` | 0.831 | 0.817 | 0.824 | 0.823 |
+| All changes but replay | `--real-replay-ratio 0` | 0.813 | 0.813 | 0.822 | 0.816 |
+| None of the changes | the two GA flags and `--holdout-frac 0 --real-replay-ratio 0 --no-dihedral-augment --weight-decay 0` | 0.810 | 0.794 | 0.786 | 0.796 |
 
-- **With all the changes the loop ends above where it started, in every seed**: +0.032 on average. No earlier run did.
-- **The generated levels add something real levels alone do not.** The same number of steps on real training levels only gives +0.015, and every seed of the full loop is above every seed of that control. The margin is 0.017 on three seeds and 16 epochs: enough to say the direction, not the size.
-- **Replay is the largest single piece** (0.805 with it, 0.779 without), and the new GA is worth about 0.011 on top of the new training (0.805 against 0.794), with the seeds' ranges just apart.
-- **The loop as it was loses ground even at this learning rate** (0.760), and its seeds spread the most.
-- **λ weighting hurt** in every seed, by 0.018 on average. About three quarters of GA states sit at the weight floor under it.
+- **With all the changes the loop ends above where it started, in every seed**: +0.034 on average. No earlier run did.
+- **The generated levels add something real levels alone do not.** The same number of steps on real training levels only gives +0.016, and every seed of the full loop is above every seed of that control. The margin is 0.018 on three seeds and 16 epochs: enough to say the direction, not the size.
+- **Replay is the largest single piece** (0.843 with it, 0.816 without), and the new GA is worth about 0.012 on top of the new training (0.843 against 0.832), with the seeds' ranges just apart.
+- **The loop as it was loses ground even at this learning rate** (0.796), and its seeds spread the most.
+- **λ weighting hurt** in every seed, by 0.019 on average. About three quarters of GA states sit at the weight floor under it.
 - **GA levels are now the size of real ones in states but not in length**: a median of 10 to 16 moves and 100 to 116 states with the new GA, against 6 to 9 moves and 44 to 70 states with the old one on the new generator, 4 and 30 for random levels of the old generator, and 20 and 107 for real levels.
 - **The held-out round win probability stays well under the 0.75 threshold** for the whole 16 epochs (0.50 to 0.64 at the end) while the trained levels pass 0.85, so at these settings a round would run to its epoch cap.
 
@@ -184,20 +184,20 @@ uv run python -m experiments.curriculum_gs6 \
   --checkpoint-dir checkpoints/pacing-sweep/<name> --wandb-project mummymaze-curriculum
 ```
 
-Validation win probability counting unwinnable levels, against the 0.773 baseline:
+Validation win probability counting unwinnable levels, against the 0.810 baseline:
 
 | Run | Epochs a round | Seed | wandb | Mean of last 4 epochs | Best epoch | Wall time |
 |---|---|---|---|---|---|---|
-| `pace-e1-s0` | 1 | 0 | `bshx72s7` | 0.807 | 0.818 | 32 min |
-| `pace-e2-s0` | 2 | 0 | `wagwepj0` | 0.796 | 0.814 | 19 min |
-| `pace-e4-s0` | 4 | 0 | `rmnmsi67` | 0.808 | 0.813 | 12 min |
-| `pace-e1-s1` | 1 | 1 | `aekx4i18` | interrupted at epoch 23 of 32: 0.777, after 0.78 to 0.795 from epoch 2 on | 0.795 | |
+| `pace-e1-s0` | 1 | 0 | `bshx72s7` | 0.845 | 0.857 | 32 min |
+| `pace-e2-s0` | 2 | 0 | `wagwepj0` | 0.834 | 0.853 | 19 min |
+| `pace-e4-s0` | 4 | 0 | `rmnmsi67` | 0.846 | 0.852 | 12 min |
+| `pace-e1-s1` | 1 | 1 | `aekx4i18` | interrupted at epoch 23 of 32: 0.814, after 0.82 to 0.83 from epoch 2 on | 0.833 | |
 
-- **One seed an arm, so only a large effect of pacing could show, and none does**: the three arms end within 0.012 of each other, and seeds differ by about 0.01.
-- **Nothing is gained after about 10 epochs.** Every run reaches its level by epoch 6 to 12 and stays there to epoch 32; the 16-epoch comparison's 0.805 is where the 32-epoch runs end. The one seed-1 run sat lower, 0.78 to 0.795, and was drifting down when stopped. One seed and a part of another: the first evidence on length, not a settled plateau.
+- **One seed an arm, so only a large effect of pacing could show, and none does**: the three arms end within 0.013 of each other, and seeds differ by about 0.01.
+- **Nothing is gained after about 10 epochs.** Every run reaches its level by epoch 6 to 12 and stays there to epoch 32; the 16-epoch comparison's 0.843 is where the 32-epoch runs end. The one seed-1 run sat lower, 0.82 to 0.83, and was drifting down when stopped. One seed and a part of another: the first evidence on length, not a settled plateau.
 - **The GA's levels do not get longer over 32 rounds, because nothing asks them to**: a median of 10 to 12 moves and about 100 states in every round of every run. The GA meets what it is given. In `pace-e1-s0`, pairing each round's levels with their runs' targets (rebuilt from the seed) and rating them under that round's checkpoint: median win probability 0.50 to 0.51 in rounds 0, 5, 15 and 30; solution length correlated with the target's at 0.88 in round 0 and 0.98 in round 30, when no level is shorter than its target by a factor of 1.5 (27% were in round 0); states within a few percent. The targets are drawn once for the run, and seed 0's 64 have a median length of 11 where the real training levels' is 20 (their lengths are two-humped: quartiles 8 and 31). Seeds 1 and 2 draw medians of 18 and 21.5.
 - **The arms are not equal in steps.** One epoch a round ends with 622,000 generated training states and a 38 s epoch; four epochs a round ends with far fewer levels and a 17 s epoch.
-- **The model fits the real training levels and not the validation ones.** Rated on both splits (2026-12-07): `epoch050` 0.949 on training and 0.773 on validation; `pace-e1-s0` and `pace-e4-s0` at epoch 82, 0.955 on training and 0.807 and 0.804 on validation. Training's ceiling is 0.957 and validation's 0.955 (levels with no solution), so the curriculum's checkpoints win every solvable training level and about 0.845 of the solvable validation ones. The gap is in generalizing, not in fitting.
+- **The model fits the real training levels and not the validation ones.** Rated on the solvable levels of both splits (2026-12-07): `epoch050` wins 0.991 of training and 0.810 of validation; `pace-e1-s0` and `pace-e4-s0` at epoch 82 win 0.998 of training and 0.845 and 0.842 of validation. The gap is in generalizing, not in fitting.
 - A run alone on the 5090 held 28 GB. Nothing else used the GPU but the desktop (about 2.4 GB).
 
 ## Decisions & dead ends
@@ -212,6 +212,7 @@ Validation win probability counting unwinnable levels, against the 0.773 baselin
 - 2026-12-07: The random generator draws a level's entities once and retries only its layout. Redrawing everything until solvable made a second mummy 0.11 rarer than asked, because levels with fewer enemies are solvable more often.
 - 2026-12-07: The threshold is read on held-out levels of the round. On the levels just trained on it was met in one or two epochs by memorizing them.
 - 2026-12-07: Real training levels are replayed. The claim "learned from generated levels alone" was already lost to the BC-pretrained start, and without replay the loop gave up most of its gain (the comparison above).
-- 2026-12-07: λ-weighted BC was tried and left off: it lowered validation by 0.018 over three seeds. The adjoint solve also breaks down where the policy loops (sums near -1e27 on 2 of 272 levels under the starting checkpoint); such levels fall back to uniform weights.
+- 2026-12-07: λ-weighted BC was tried and left off: it lowered validation by 0.019 over three seeds. The adjoint solve also breaks down where the policy loops (sums near -1e27 on 2 of 272 levels under the starting checkpoint); such levels fall back to uniform weights.
 - 2026-12-07: The defaults of `curriculum_loop()` and the script became the recommended settings the viewer's tab already had. Until then a script run with no flags aimed at a 10% win probability, the target run 1 fell behind on, with 32 GA runs of 64 for 50 generations; every recorded run had passed its sizes by flag. Whether 50% is the right target is still open (`TODO.md`).
+- 2026-12-07: The validation set is the 168 levels of the validation split that have a solution. Counting an unwinnable level as 0 had also counted the 8 that no policy can win, so the metric topped out at 0.955 and the baseline read 0.773. Every validation number recorded on 2026-12-07 before this was over all 176 and is restated here by 176/168 from its three decimals, so a last digit may be off by one; the wandb runs of the pacing sweep and the logs hold the numbers as they were. The level bank still holds the unsolvable levels, with no states: taking them out would redraw the split the starting checkpoint was trained on.
 - 2026-12-07: A fixed floor on solution length and state count, and the MAP-Elites archive, were considered for the GA and not built: aiming each run at one real level's size gives the real spread of sizes directly.

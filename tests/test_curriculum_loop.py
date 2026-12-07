@@ -106,13 +106,14 @@ def test_events_and_level_files(tmp_path: Path) -> None:
   assert init["source"] == "random"
   assert len(init["levels"]) == 12
   assert init["levels_path"] == str(tmp_path / "levels" / "round_initial.jsonl")
-  assert init["n_val_levels"] == 176
+  # The 176 levels of the validation split, less the 8 with no solution
+  assert init["n_val_levels"] == 168
   assert init["n_holdout"] == 3  # a quarter of the 12
   assert init["ga_stats"] is None  # random levels, not a GA's
 
   # The untrained model on the validation levels, before any training.
   assert 0.0 <= base["val_mean_win_prob"] <= base["val_mean_win_prob_nonzero"] <= 1.0
-  assert 0 <= base["n_val_zero"] <= 176
+  assert 0 <= base["n_val_zero"] <= 168
 
   assert r0 == {
     "type": "round_start",
@@ -137,9 +138,9 @@ def test_events_and_level_files(tmp_path: Path) -> None:
     assert 0.0 <= ev["round_train_win_prob"] <= 1.0
     # A level the policy cannot win counts as 0 in the mean.
     assert 0.0 <= ev["val_mean_win_prob"] <= ev["val_mean_win_prob_nonzero"] <= 1.0
-    n_won = 176 - ev["n_val_zero"]
+    n_won = 168 - ev["n_val_zero"]
     assert ev["val_mean_win_prob"] == pytest.approx(
-      ev["val_mean_win_prob_nonzero"] * n_won / 176
+      ev["val_mean_win_prob_nonzero"] * n_won / 168
     )
     assert ev["win_prob_threshold"] == 1.1
 
