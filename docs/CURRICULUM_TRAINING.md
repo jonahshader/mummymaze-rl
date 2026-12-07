@@ -16,7 +16,7 @@ Behavioral cloning on the real levels (BFS-optimal actions) plateaus at ~65% mea
 
 Train on GA-generated levels of increasing difficulty. The GA targets levels at a chosen win probability under the current model (`--target-log-wp`), so the training data is always at the frontier of the model's ability. As the model improves, the GA generates harder levels, pushing the frontier further.
 
-The key insight: if we can get the model's validation win probability extremely high (close to 100%) on real levels — purely from training on unseen GA-generated levels — then the model has learned general maze-solving reasoning, not just memorized patterns. At that point, GA-minimizing win probability under this model should produce levels that are genuinely hard, not just exploit policy quirks.
+The test is the model's win probability on the real validation levels, which it never trains on. If training on generated levels at its frontier raises that toward 100%, the model has learned to solve mazes it has not seen, not memorized patterns, and GA-minimizing win probability under it should then produce levels that are hard for a reason other than a quirk of the policy. The starting checkpoint was trained on the real training levels and they are replayed during the curriculum, so the claim is about the validation levels only, not about learning from generated levels alone.
 
 ## Setup
 
@@ -26,28 +26,40 @@ The key insight: if we can get the model's validation win probability extremely 
 
 ### Curriculum loop
 ```
+Before round 0: evaluate the starting model on the real validation levels (the baseline)
+
 Outer loop (rounds):
-  1. Multi-GA generates N hard levels (one best per independent GA run)
-  2. Augment training set with new levels (accumulates across rounds)
+  1. Multi-GA generates N levels, one per GA run. Each run continues from its
+     population of the round before, and aims at 50% policy win probability on
+     a level the size of one real level
+  2. A quarter of the new levels are held out; the rest, and the levels held
+     out the round before, join the training set with their rotations and mirrors
 
   Inner loop (epochs):
-    a. Train one epoch on ALL accumulated GA levels (BC loss)
-    b. Eval win prob on THIS ROUND'S new levels only
-    c. If model masters current round's levels → break to outer
+    a. Train one epoch on ALL GA levels so far plus an equal-sized fresh sample
+       of the real training levels (BC loss)
+    b. Eval win prob on THIS ROUND'S held-out levels
+    c. If it reaches the threshold → break to outer
     d. If max_epochs reached → break to outer
 
   Log real validation win prob for monitoring (not used for stopping)
 ```
 
-The goal metric is `curriculum/val_mean_win_prob` in wandb: mean win probability on the 176 held-out real gs=6 levels. `curriculum/round_mean_win_prob` is the stopping metric and says nothing about generalization.
+The goal metric is `curriculum/val_mean_win_prob` in wandb: mean win probability on the 176 held-out real gs=6 levels, read against the baseline. A level the policy cannot win at all counts as 0. `curriculum/val_mean_win_prob_nonzero` leaves such levels out, as every number recorded before 2026-12-07 did, and exists only to compare with those; `curriculum/n_val_zero` counts them. `curriculum/round_mean_win_prob` is the stopping metric, on levels from the same GA that the model has not trained on, and `curriculum/round_train_win_prob` is the same on the round's training levels.
 
 ### Design
-- **Multi-GA for diversity.** N independent GA populations step in lockstep, with inference batched across all of them. Only the best individual from each run is kept, so a round gets N different levels instead of N near-clones from one converged population.
-- **Train only on GA levels.** Real levels are held out entirely for validation.
-- **Constant learning rate.** The dataset size changes each round, so a cosine schedule doesn't apply.
+- **Multi-GA for diversity.** N independent GA populations step in lockstep, with inference batched across all of them. One level from each run is kept, so a round gets N different levels instead of N near-clones from one converged population.
+- **Each GA run aims at a real level's size.** A run draws one real training level and is scored on policy win probability and on how far, in decades, its level's solution length and state count are from that level's (`ga_structure_weight`). Without it a GA finds a level at 50% among small random levels at once: 4 moves and 30 states at the median, against 20 and 107 for real levels.
+- **GA runs carry over.** A run starts each round from its population of the round before plus fresh random levels, re-scored under the model as it now is, and returns its best level that it has not returned before (`ga_carry_over`). Starting from random levels every round, a GA cannot get far from them in 20 generations.
+- **Random levels have the real levels' make-up.** The generator draws wall density and the rates of a second mummy, scorpion, traps, gate and red mummies from the real levels of the grid size (`RandomLevelConfig::for_grid_size`), and mutation can add or remove any of them.
+- **The threshold is read on held-out levels.** A quarter of a round's levels are kept out of training until the next round, and the round ends when the model wins those (`holdout_frac`). On the levels just trained on, the threshold is met in one or two epochs by memorizing them.
+- **Real training levels are replayed.** Each epoch adds a fresh sample of real training states the size of the GA training set (`real_replay_ratio`). The starting checkpoint was trained on those levels, so GA levels alone pull the model off them; the validation levels stay unseen either way.
+- **Rotations and mirrors.** Each GA level is trained on with its dihedral variants (`dihedral_augment`).
+- **Constant learning rate, AdamW.** The dataset size changes each round, so a cosine schedule doesn't apply.
 - **Accumulate levels.** The model trains on all past rounds, to prevent forgetting.
-- **Threshold on the current round only.** It measures mastery of the new levels, not overall performance.
 - **Batched GA inference, compiled once.** Every level's states are concatenated and run through one jitted observation-plus-forward in chunks of a fixed size, over levels stacked to a power-of-2 count, so the shapes never change and nothing recompiles between generations.
+
+Each setting named above has a value that turns it off, listed in `curriculum_loop()`'s docstring; all off, with `--weight-decay 0`, is the loop as runs 1 to 3 ran it. A run writes its settings to `<checkpoint-dir>/curriculum_config.json` and to the wandb run's config.
 
 ### Code
 - `src/train/curriculum_loop.py` holds the loop, as `curriculum_loop()`, whose keyword arguments are the knobs. Its module docstring lists the events it reports through `on_event`, and its `stop_flag` ends a run between epochs or GA generations

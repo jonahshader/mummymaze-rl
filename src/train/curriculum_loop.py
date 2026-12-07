@@ -1,15 +1,23 @@
 """Curriculum training on grid size 6: train on GA levels at the policy's frontier.
 
-Trains a policy on generated levels only, from scratch or from `checkpoint`.
-The real levels are held out for validation. Each round:
-  1. Train until mean win prob on the round's levels exceeds the threshold
-  2. Run the multi-GA to generate new levels at `target_log_wp` policy win prob
-  3. Augment the dataset with the generated levels
+Trains a policy on generated levels, from scratch or from `checkpoint`. The
+real validation levels are held out and are the goal metric. Each round:
+  1. Train until mean win prob on the round's held-out levels reaches the
+     threshold, on all GA levels so far plus a replay sample of the real
+     training levels
+  2. Run the multi-GA to generate new levels at `target_log_wp` policy win
+     prob, each run aiming at the solution length and state count of a real
+     level and continuing from its population of the round before
+  3. Add the new levels to the dataset
   4. Repeat
 
 Design, and the commands and results of past runs: docs/CURRICULUM_TRAINING.md.
 Run from the command line by `experiments/curriculum_gs6.py`, and from the
 viewer through `ws_server.py`'s `curriculum` message.
+
+A mean win prob counts a level the policy cannot win at all as 0. The
+`*_nonzero` fields leave such levels out, as every number recorded before
+2026-12-07 did, and exist only to compare with those.
 
 Events passed to `on_event` (plain JSON-serializable dicts, keyed by "type"):
   phase           round (None before round 0), phase: "initial_levels" |
@@ -17,18 +25,29 @@ Events passed to `on_event` (plain JSON-serializable dicts, keyed by "type"):
   ga_generation   round (None for the initial GA), generation, generations,
                   best_fitness, avg_fitness, solvable_rate, total_pop
   initial_levels  source ("ga" | "random"), levels (Level.to_json() strings),
-                  levels_path (str | None), n_val_levels
-  round_start     round, n_rounds, n_round_levels, n_total_states
+                  levels_path (str | None), n_val_levels, n_holdout, ga_stats
+  baseline        val_mean_win_prob, val_mean_win_prob_nonzero, n_val_zero:
+                  the starting model on the validation levels, before training
+  round_start     round, n_rounds, n_round_levels, n_holdout, n_total_states
+                  (GA training states)
   eval            round, epoch_in_round (0-based), epoch (cumulative epochs
-                  trained this run), round_mean_win_prob, val_mean_win_prob,
+                  trained this run), round_mean_win_prob (the threshold
+                  metric: on the round's held-out levels, or on its training
+                  levels when nothing is held out), round_train_win_prob,
+                  val_mean_win_prob, val_mean_win_prob_nonzero, n_val_zero,
                   win_prob_threshold
   round_end       round, levels (the GA levels made at this round's end, empty
                   on the last round), levels_path (str | None), timings
                   ({section: seconds} for this round), threshold_reached,
-                  epochs_in_round
+                  epochs_in_round, ga_stats
   done            stopped (bool), rounds_completed
+
+`ga_stats` is None or {bfs_moves_median, n_states_median}: the solution
+length and state count of the levels a GA returned.
 """
 
+import dataclasses
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -42,6 +61,7 @@ import optax
 from src.train.augment import augment_dataset
 from src.train.dataset import BCDataset
 from src.train.ga import (
+  Individual,
   MultiGAGenerationResult,
   compute_policy_win_probs_batched,
   run_multi_ga,
@@ -74,8 +94,14 @@ def curriculum_loop(
   ga_generations: int = 50,
   ga_pop_size: int = 64,
   n_ga_runs: int = 32,
+  ga_structure_weight: float = 1.0,
+  ga_carry_over: bool = True,
+  holdout_frac: float = 0.25,
+  real_replay_ratio: float = 1.0,
+  dihedral_augment: bool = True,
   batch_size: int = 1024,
   lr: float = 3e-4,
+  weight_decay: float = 0.01,
   arch: str = "cnn",
   hparams: dict[str, object] | None = None,
   checkpoint: Path | None = None,
@@ -90,6 +116,23 @@ def curriculum_loop(
   `max_epochs_per_round` counts evaluations: each one follows
   `epochs_per_eval` epochs of training.
 
+  What shapes the levels and the training, each with the value that turns it
+  off (all five off is the loop as runs 1 to 3 ran it):
+    ga_structure_weight  Weight of the distance, in decades, between a
+      level's solution length and state count and those of the real level
+      its GA run aims at. 0 scores a level on policy win prob alone.
+    ga_carry_over  Each GA run continues from its population of the round
+      before, with `n_random_levels` fresh random levels dealt in. False
+      starts every round from the random levels alone.
+    holdout_frac  Share of each round's levels kept out of training until
+      the next round; the threshold is checked on them. 0 checks it on the
+      levels just trained on.
+    real_replay_ratio  Real training states sampled into each epoch per GA
+      training state. 0 trains on GA levels alone.
+    dihedral_augment  Train on each GA level's rotations and mirrors too.
+
+  `weight_decay` is AdamW's; 0 is plain Adam.
+
   `stop_flag` is checked between epochs, rounds and phases, and is passed to
   the GA, which checks it each generation. A run that stops discards the
   levels of a GA it interrupted. Training stops mid-epoch only through a
@@ -98,6 +141,25 @@ def curriculum_loop(
   """
   grid_size = GRID_SIZE
   total_round_epochs = n_rounds * max_epochs_per_round
+  knobs: dict[str, object] = {
+    "mode": "curriculum",
+    "n_rounds": n_rounds,
+    "epochs_per_eval": epochs_per_eval,
+    "win_prob_threshold": win_prob_threshold,
+    "max_epochs_per_round": max_epochs_per_round,
+    "target_log_wp": target_log_wp,
+    "n_random_levels": n_random_levels,
+    "ga_generations": ga_generations,
+    "ga_pop_size": ga_pop_size,
+    "n_ga_runs": n_ga_runs,
+    "ga_structure_weight": ga_structure_weight,
+    "ga_carry_over": ga_carry_over,
+    "holdout_frac": holdout_frac,
+    "real_replay_ratio": real_replay_ratio,
+    "dihedral_augment": dihedral_augment,
+    "weight_decay": weight_decay,
+    "checkpoint": str(checkpoint) if checkpoint else None,
+  }
 
   def emit(event: dict) -> None:
     if on_event is not None:
@@ -131,7 +193,7 @@ def curriculum_loop(
   # schedule (which needs total_steps upfront) doesn't apply.
   constant_optimizer = optax.chain(
     optax.clip_by_global_norm(1.0),
-    optax.adam(lr),
+    optax.adamw(lr, weight_decay=weight_decay) if weight_decay else optax.adam(lr),
   )
 
   print(f"Setting up curriculum training (gs={grid_size}, {n_rounds} rounds)")
@@ -145,43 +207,103 @@ def curriculum_loop(
     lr=lr,
     seed=seed,
     wandb_project=wandb_project,
+    wandb_config=knobs,
     checkpoint_dir=checkpoint_dir,
     reporter=reporter,
     schedule_epochs=total_round_epochs,
     optimizer=constant_optimizer,
   )
+  if checkpoint_dir is not None:
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    recorded = knobs | {"seed": seed, "batch_size": batch_size, "lr": lr}
+    recorded |= {"arch": arch, "hparams": hparams}
+    (checkpoint_dir / "curriculum_config.json").write_text(
+      json.dumps(recorded, indent=2) + "\n"
+    )
 
   state = session.state
   timer = SectionTimer()
   stopped = False
   rounds_completed = 0
+  rng = np.random.default_rng(seed)
+
+  def evaluate(levels: list[mummymaze_rust.Level]) -> tuple[float, float, int]:
+    """Mean policy win prob over `levels`: (counting zeros, leaving them out, zeros)."""
+    if not levels:
+      return 0.0, 0.0, 0
+    log_wps = compute_policy_win_probs_batched(levels, state.model, grid_size)
+    won = [10**lwp for lwp in log_wps if lwp > float("-inf")]
+    n_zero = len(log_wps) - len(won)
+    nonzero = float(np.mean(won)) if won else 0.0
+    return float(np.sum(won)) / len(log_wps), nonzero, n_zero
 
   try:
     check_stop()
 
-    # Extract gs=6 validation levels from real data, then discard real
-    # training data. Curriculum trains ONLY on GA-generated levels.
-    val_levels_gs6 = _get_val_levels(
-      session.datasets, session.sources, grid_size, maze_dir
-    )
+    # The real levels: the validation split is the goal metric, never
+    # trained on. The training split is replayed and sets the GA's targets.
+    real_ds = session.datasets[grid_size]
+    bank = real_ds.bank
+    real_sources = session.sources[grid_size]
+    val_levels_gs6 = _real_levels(real_sources, bank.val_indices, maze_dir)
     print(f"Validation set: {len(val_levels_gs6)} real gs={grid_size} levels")
+    real_train_states = np.flatnonzero(np.asarray(real_ds.train_mask))
 
-    datasets = _empty_curriculum_datasets(session.datasets, grid_size)
-    sources: dict[int, list[tuple[str, int]]] = {grid_size: []}
+    # The working dataset keeps the real states, with none marked as
+    # training: `train_mask` is then exactly the GA states, and each epoch
+    # adds its replay sample on top.
+    datasets = {
+      grid_size: dataclasses.replace(
+        real_ds, train_mask=jnp.zeros_like(real_ds.train_mask)
+      )
+    }
+    sources = {grid_size: real_sources}
 
-    # --- Initial levels: GA-generated when resuming, random otherwise ---
-    emit({"type": "phase", "round": None, "phase": "initial_levels"})
-    if checkpoint is not None:
-      # Warm model — go straight to GA for initial level generation
-      print("\nResuming from checkpoint — running multi-GA for initial levels...")
-      fitness_expr = f"-abs(log_policy_win_prob - ({target_log_wp}))"
+    def n_ga_states() -> int:
+      return int(datasets[grid_size].train_mask.sum())
 
+    def epoch_datasets() -> dict[int, BCDataset]:
+      """This epoch's training set: every GA state plus the replay sample."""
+      ds = datasets[grid_size]
+      n_replay = min(len(real_train_states), round(real_replay_ratio * n_ga_states()))
+      if n_replay == 0:
+        return datasets
+      mask = np.asarray(ds.train_mask).copy()
+      mask[rng.choice(real_train_states, size=n_replay, replace=False)] = True
+      return {grid_size: dataclasses.replace(ds, train_mask=jnp.asarray(mask))}
+
+    # --- GA: one fitness expression per run, and what carries over ---
+    fitness_expr = f"-abs(log_policy_win_prob - ({target_log_wp}))"
+    run_exprs: list[str] | None = None
+    if ga_structure_weight > 0:
+      real_train = _real_levels(real_sources, bank.train_indices, maze_dir)
+      shapes = [
+        (e["bfs_moves"], e["n_states"])
+        for e in mummymaze_rust.ga_evaluate_batch(real_train)
+      ]
+      run_exprs = [
+        fitness_expr
+        + f" - {ga_structure_weight} * (abs(log(bfs_moves / {bfs}))"
+        + f" + abs(log(n_states / {n_st})))"
+        for bfs, n_st in (shapes[i] for i in rng.integers(len(shapes), size=n_ga_runs))
+      ]
+    carried: list[list[mummymaze_rust.Level]] | None = None
+    used: set[int] = set()
+
+    def run_ga(
+      round_idx: int | None,
+      random_seed: int,
+      ga_seed: int,
+      on_generation: Callable[[MultiGAGenerationResult], None],
+    ) -> list[Individual]:
+      """One multi-GA: the levels it returns, one per run, none seen before."""
+      nonlocal carried
       seed_levels = mummymaze_rust.generate_random_solvable(
         n_random_levels,
         grid_size=grid_size,
-        seed=seed,
+        seed=random_seed,
       )
-      best_per_run = run_multi_ga(
+      result = run_multi_ga(
         n_ga_runs,
         seed_levels,
         model=state.model,
@@ -189,12 +311,51 @@ def curriculum_loop(
         pop_size=ga_pop_size,
         generations=ga_generations,
         fitness_expr=fitness_expr,
-        seed=seed,
-        on_generation=ga_generation_fn(None),
+        per_run_fitness_exprs=run_exprs,
+        per_run_seeds=carried,
+        seed=ga_seed,
+        on_generation=on_generation,
         stop_flag=stop_flag,
       )
+      # An interrupted GA's levels are not the round's levels: discard them.
       check_stop()
-      initial_levels = [ind.level for ind in best_per_run]
+      if not ga_carry_over:
+        return result.best_per_run
+      carried = [[ind.level for ind in pop] for pop in result.populations]
+      # A run that carries over can return a level it returned before: take
+      # each run's best level that has not been used yet.
+      picked: list[Individual] = []
+      for population in result.populations:
+        for ind in sorted(population, key=lambda x: x.fitness, reverse=True):
+          fingerprint = ind.level.fingerprint()
+          if fingerprint not in used:
+            used.add(fingerprint)
+            picked.append(ind)
+            break
+      return picked
+
+    def split_holdout(
+      levels: list[mummymaze_rust.Level],
+    ) -> tuple[list[mummymaze_rust.Level], list[mummymaze_rust.Level]]:
+      """(levels to train on now, levels held out until the next round)."""
+      n_hold = round(holdout_frac * len(levels))
+      if n_hold == 0:
+        return levels, []
+      held = set(rng.choice(len(levels), size=n_hold, replace=False).tolist())
+      return (
+        [lev for i, lev in enumerate(levels) if i not in held],
+        [lev for i, lev in enumerate(levels) if i in held],
+      )
+
+    # --- Initial levels: GA-generated when resuming, random otherwise ---
+    emit({"type": "phase", "round": None, "phase": "initial_levels"})
+    initial_stats: dict[str, float] | None = None
+    if checkpoint is not None:
+      # Warm model — go straight to GA for initial level generation
+      print("\nResuming from checkpoint — running multi-GA for initial levels...")
+      individuals = run_ga(None, seed, seed, ga_generation_fn(None))
+      initial_levels = [ind.level for ind in individuals]
+      initial_stats = _ga_stats(individuals)
       print(f"  Multi-GA: {len(initial_levels)} levels")
     else:
       # Cold start — random levels
@@ -208,9 +369,9 @@ def curriculum_loop(
       )
       print(f"  Generated in {time.time() - t0:.1f}s")
 
-    datasets = augment_dataset(datasets, initial_levels)
-    n_states = datasets[grid_size].n_states
-    print(f"  Dataset after augment: {n_states} states (gs={grid_size})")
+    train_levels, held_levels = split_holdout(initial_levels)
+    datasets = augment_dataset(datasets, train_levels, dihedral_augment)
+    print(f"  Dataset after augment: {n_ga_states()} states (gs={grid_size})")
 
     # Save initial levels
     levels_dir = checkpoint_dir / "levels" if checkpoint_dir else None
@@ -228,16 +389,44 @@ def curriculum_loop(
         "levels": [lev.to_json() for lev in initial_levels],
         "levels_path": str(initial_path) if initial_path else None,
         "n_val_levels": len(val_levels_gs6),
+        "n_holdout": len(held_levels),
+        "ga_stats": initial_stats,
       }
     )
 
+    # The starting model on the validation levels: what every later
+    # validation number is read against.
+    base_val, base_val_nonzero, base_val_zero = evaluate(val_levels_gs6)
+    print(
+      f"\nBaseline: val_wp={base_val:.4f} "
+      f"(val_zero={base_val_zero}, leaving them out {base_val_nonzero:.4f})"
+    )
+    emit(
+      {
+        "type": "baseline",
+        "val_mean_win_prob": base_val,
+        "val_mean_win_prob_nonzero": base_val_nonzero,
+        "n_val_zero": base_val_zero,
+      }
+    )
+    if session.log_fn is not None:
+      session.log_fn(
+        state.global_step,
+        {
+          "curriculum/val_mean_win_prob": base_val,
+          "curriculum/val_mean_win_prob_nonzero": base_val_nonzero,
+          "curriculum/n_val_zero": float(base_val_zero),
+        },
+      )
+
     # --- Curriculum loop ---
-    # Track current round's levels for threshold evaluation
-    round_levels: list[mummymaze_rust.Level] = list(initial_levels)
+    # The round's levels: `train_levels` are in the dataset, `held_levels`
+    # join it when the round ends.
     total_epochs = 0
 
     for round_idx in range(n_rounds):
       check_stop()
+      n_round_levels = len(train_levels) + len(held_levels)
       print(f"\n{'=' * 60}")
       print(f"Round {round_idx}/{n_rounds - 1}")
       print(f"{'=' * 60}")
@@ -246,12 +435,13 @@ def curriculum_loop(
           "type": "round_start",
           "round": round_idx,
           "n_rounds": n_rounds,
-          "n_round_levels": len(round_levels),
-          "n_total_states": datasets[grid_size].n_states,
+          "n_round_levels": n_round_levels,
+          "n_holdout": len(held_levels),
+          "n_total_states": n_ga_states(),
         }
       )
 
-      # Train until model masters current round's levels or max epochs
+      # Train until the model masters the round's levels or max epochs
       round_mean = 0.0
       threshold_reached = False
       epochs_in_round = 0
@@ -262,7 +452,7 @@ def curriculum_loop(
           state = train_epochs(
             state,
             session.config,
-            datasets,
+            epoch_datasets(),
             sources,
             session.reporter,
             log_fn=session.log_fn,
@@ -276,30 +466,21 @@ def curriculum_loop(
         epochs_in_round = epoch_in_round + 1
 
         emit({"type": "phase", "round": round_idx, "phase": "evaluating"})
-        # Threshold check: win prob on THIS ROUND'S levels only
+        # Threshold check: win prob on THIS ROUND'S levels only, the
+        # held-out ones when there are any
         with timer("eval_round"):
-          round_log_wps = compute_policy_win_probs_batched(
-            round_levels,
-            state.model,
-            grid_size,
-          )
-        round_wps = [10**lwp for lwp in round_log_wps if lwp > float("-inf")]
-        round_mean = float(np.mean(round_wps)) if round_wps else 0.0
+          train_mean, _, _ = evaluate(train_levels)
+          round_mean = evaluate(held_levels)[0] if held_levels else train_mean
 
         # Monitoring: win prob on real validation levels (not used for stopping)
         with timer("eval_val"):
-          val_log_wps = compute_policy_win_probs_batched(
-            val_levels_gs6,
-            state.model,
-            grid_size,
-          )
-        val_wps = [10**lwp for lwp in val_log_wps if lwp > float("-inf")]
-        val_mean = float(np.mean(val_wps)) if val_wps else 0.0
+          val_mean, val_nonzero, val_zero = evaluate(val_levels_gs6)
 
         print(
           f"  Epoch {epoch_in_round + 1}: "
           f"round_wp={round_mean:.4f} val_wp={val_mean:.4f} "
-          f"(threshold={win_prob_threshold})"
+          f"(threshold={win_prob_threshold}) "
+          f"train_wp={train_mean:.4f} val_zero={val_zero}"
         )
         emit(
           {
@@ -308,7 +489,10 @@ def curriculum_loop(
             "epoch_in_round": epoch_in_round,
             "epoch": total_epochs,
             "round_mean_win_prob": round_mean,
+            "round_train_win_prob": train_mean,
             "val_mean_win_prob": val_mean,
+            "val_mean_win_prob_nonzero": val_nonzero,
+            "n_val_zero": val_zero,
             "win_prob_threshold": win_prob_threshold,
           }
         )
@@ -318,11 +502,14 @@ def curriculum_loop(
             state.global_step,
             {
               "curriculum/round_mean_win_prob": round_mean,
+              "curriculum/round_train_win_prob": train_mean,
               "curriculum/val_mean_win_prob": val_mean,
+              "curriculum/val_mean_win_prob_nonzero": val_nonzero,
+              "curriculum/n_val_zero": float(val_zero),
               "curriculum/round": float(round_idx),
               "curriculum/epoch_in_round": float(epoch_in_round),
-              "curriculum/n_round_levels": float(len(round_levels)),
-              "curriculum/n_total_states": float(datasets[grid_size].n_states),
+              "curriculum/n_round_levels": float(n_round_levels),
+              "curriculum/n_total_states": float(n_ga_states()),
             },
           )
 
@@ -340,7 +527,13 @@ def curriculum_loop(
         print("\nLast round — skipping level generation.")
         emit(
           _round_end_event(
-            round_idx, [], None, timer.round_times(), threshold_reached, epochs_in_round
+            round_idx,
+            [],
+            None,
+            timer.round_times(),
+            threshold_reached,
+            epochs_in_round,
+            None,
           )
         )
         rounds_completed += 1
@@ -354,15 +547,6 @@ def curriculum_loop(
         f"targeting log_wp={target_log_wp}) ---"
       )
       emit({"type": "phase", "round": round_idx, "phase": "ga"})
-      fitness_expr = f"-abs(log_policy_win_prob - ({target_log_wp}))"
-
-      # Fresh random seeds for GA each round
-      seed_levels = mummymaze_rust.generate_random_solvable(
-        n_random_levels,
-        grid_size=grid_size,
-        seed=seed + round_idx + 1000,
-      )
-
       emit_gen = ga_generation_fn(round_idx)
 
       def _on_gen(r: MultiGAGenerationResult) -> None:
@@ -373,32 +557,29 @@ def curriculum_loop(
         )
         emit_gen(r)
 
+      # Fresh random levels for the GA each round
       with timer("ga"):
-        best_per_run = run_multi_ga(
-          n_ga_runs,
-          seed_levels,
-          model=state.model,
-          grid_size=grid_size,
-          pop_size=ga_pop_size,
-          generations=ga_generations,
-          fitness_expr=fitness_expr,
-          seed=seed + round_idx + 1,
-          on_generation=_on_gen,
-          stop_flag=stop_flag,
+        individuals = run_ga(
+          round_idx, seed + round_idx + 1000, seed + round_idx + 1, _on_gen
         )
-      # An interrupted GA's levels are not the round's levels: discard them.
-      check_stop()
 
-      round_levels = [ind.level for ind in best_per_run]
-      n_new = len(round_levels)
-      print(f"  Multi-GA: {n_new} levels (1 best per run)")
+      round_levels = [ind.level for ind in individuals]
+      ga_stats = _ga_stats(individuals)
+      print(f"  Multi-GA: {len(round_levels)} levels (1 best per run)")
+      if ga_stats is not None:
+        print(
+          f"  GA levels: median {ga_stats['bfs_moves_median']:.0f} moves, "
+          f"{ga_stats['n_states_median']:.0f} states"
+        )
 
       round_path: Path | None = None
       if round_levels:
+        # The levels held out this round are trained on from now on
+        joining = held_levels
+        train_levels, held_levels = split_holdout(round_levels)
         with timer("augment"):
-          datasets = augment_dataset(datasets, round_levels)
-        n_train = int(datasets[grid_size].train_mask.sum())
-        print(f"  Dataset after augment: {n_train} train states (gs={grid_size})")
+          datasets = augment_dataset(datasets, joining + train_levels, dihedral_augment)
+        print(f"  Dataset after augment: {n_ga_states()} train states (gs={grid_size})")
 
         if levels_dir:
           round_path = levels_dir / f"round_{round_idx:03d}.jsonl"
@@ -411,10 +592,10 @@ def curriculum_loop(
       print(f"  Timing: {timing_str}")
 
       if session.log_fn is not None:
-        session.log_fn(
-          state.global_step,
-          {f"timing/{k}": v for k, v in round_times.items()},
-        )
+        round_log = {f"timing/{k}": v for k, v in round_times.items()}
+        if ga_stats is not None:
+          round_log |= {f"curriculum/ga_{k}": v for k, v in ga_stats.items()}
+        session.log_fn(state.global_step, round_log)
       emit(
         _round_end_event(
           round_idx,
@@ -423,15 +604,18 @@ def curriculum_loop(
           round_times,
           threshold_reached,
           epochs_in_round,
+          ga_stats,
         )
       )
       rounds_completed += 1
   except _StopRequested:
     stopped = True
     print("\nStop requested — ending the run.")
+  finally:
+    # Also on an exception, so a failed run does not leave wandb open
+    session.finish()
 
   print(f"\n{timer.summary()}")
-  session.finish()
   print("\nCurriculum training complete.")
   emit({"type": "done", "stopped": stopped, "rounds_completed": rounds_completed})
 
@@ -446,33 +630,26 @@ def _save_levels_jsonl(
       f.write(level.to_json() + "\n")
 
 
-def _get_val_levels(
-  datasets: dict,
-  sources: dict,
-  grid_size: int,
+def _real_levels(
+  sources: list[tuple[str, int]],
+  indices: object,
   maze_dir: Path,
 ) -> list[mummymaze_rust.Level]:
-  """Extract real validation levels for a grid size as Rust Level objects."""
-  if grid_size not in datasets or grid_size not in sources:
-    return []
-
-  ds = datasets[grid_size]
-  bank = ds.bank
-  val_set = set(int(x) for x in np.array(bank.val_indices))
-  src_list = sources[grid_size]
+  """The real levels at `indices` of a level bank, as Rust Level objects."""
+  wanted = set(int(x) for x in np.asarray(indices))
 
   # Group by file to avoid re-parsing
-  by_file: dict[str, list[tuple[int, int]]] = {}
-  for idx in val_set:
-    if idx < len(src_list):
-      stem, sub = src_list[idx]
-      by_file.setdefault(stem, []).append((sub, idx))
+  by_file: dict[str, list[int]] = {}
+  for idx in sorted(wanted):
+    if idx < len(sources):
+      stem, sub = sources[idx]
+      by_file.setdefault(stem, []).append(sub)
 
   levels = []
-  for stem, entries in by_file.items():
+  for stem, subs in by_file.items():
     try:
       all_in_file = mummymaze_rust.parse_file(str(maze_dir / f"{stem}.dat"))
-      for sub, _idx in entries:
+      for sub in subs:
         if sub < len(all_in_file):
           levels.append(all_in_file[sub])
     except Exception:
@@ -481,31 +658,14 @@ def _get_val_levels(
   return levels
 
 
-def _empty_curriculum_datasets(
-  real_datasets: dict,
-  grid_size: int,
-) -> dict:
-  """Build a gs=6-only dataset dict with zero training states.
-
-  Keeps the LevelBank (needed for obs computation when augment_dataset
-  appends GA levels) but clears all state arrays and masks. The first
-  augment_dataset call populates it with GA-generated training data.
-  """
-  real_ds = real_datasets[grid_size]
-  bank = real_ds.bank
-
-  empty = BCDataset(
-    grid_size=grid_size,
-    n_levels=bank.n_levels,
-    n_states=0,
-    bank=bank,
-    state_tuples=jnp.zeros((0, 12), dtype=jnp.int32),
-    action_targets=jnp.zeros((0, 5), dtype=jnp.float32),
-    level_idx=jnp.zeros(0, dtype=jnp.int32),
-    train_mask=jnp.zeros(0, dtype=jnp.bool_),
-    val_mask=jnp.zeros(0, dtype=jnp.bool_),
-  )
-  return {grid_size: empty}
+def _ga_stats(individuals: list[Individual]) -> dict[str, float] | None:
+  """Median solution length and state count of the levels a GA returned."""
+  if not individuals:
+    return None
+  return {
+    "bfs_moves_median": float(np.median([ind.bfs_moves for ind in individuals])),
+    "n_states_median": float(np.median([ind.n_states for ind in individuals])),
+  }
 
 
 def _round_end_event(
@@ -515,6 +675,7 @@ def _round_end_event(
   timings: dict[str, float],
   threshold_reached: bool,
   epochs_in_round: int,
+  ga_stats: dict[str, float] | None,
 ) -> dict:
   """The `round_end` event: the levels made at the round's end, and its timings."""
   return {
@@ -525,4 +686,5 @@ def _round_end_event(
     "timings": timings,
     "threshold_reached": threshold_reached,
     "epochs_in_round": epochs_in_round,
+    "ga_stats": ga_stats,
   }

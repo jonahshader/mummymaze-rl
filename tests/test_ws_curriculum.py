@@ -65,6 +65,7 @@ def test_curriculum_round_trip(tmp_path: Path) -> None:
   cur = [m["event"] for m in messages if m["type"] == "curriculum_event"]
   assert [e["type"] for e in cur if e["type"] != "phase"] == [
     "initial_levels",
+    "baseline",
     "round_start",
     "eval",
     *["ga_generation"] * 3,

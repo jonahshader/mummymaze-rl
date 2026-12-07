@@ -36,8 +36,38 @@ def main() -> None:
   parser.add_argument("--ga-generations", type=int, default=50)
   parser.add_argument("--ga-pop-size", type=int, default=64, help="Per-run pop size")
   parser.add_argument("--n-ga-runs", type=int, default=32)
+  parser.add_argument(
+    "--ga-structure-weight",
+    type=float,
+    default=1.0,
+    help="Weight of a level's distance from a real level's solution length "
+    "and state count in the GA fitness; 0 scores on policy win prob alone",
+  )
+  parser.add_argument(
+    "--no-ga-carry-over",
+    action="store_true",
+    help="Start every round's GA from random levels alone",
+  )
+  parser.add_argument(
+    "--holdout-frac",
+    type=float,
+    default=0.25,
+    help="Share of each round's levels held out of training for the threshold",
+  )
+  parser.add_argument(
+    "--real-replay-ratio",
+    type=float,
+    default=1.0,
+    help="Real training states replayed per GA training state; 0 for none",
+  )
+  parser.add_argument(
+    "--no-dihedral-augment",
+    action="store_true",
+    help="Don't train on the GA levels' rotations and mirrors",
+  )
   parser.add_argument("--batch-size", type=int, default=1024)
   parser.add_argument("--lr", type=float, default=3e-4)
+  parser.add_argument("--weight-decay", type=float, default=0.01)
   parser.add_argument("--arch", type=str, default="cnn")
   parser.add_argument("--hparams", type=str, default=None, help="JSON hparams dict")
   parser.add_argument(
@@ -59,8 +89,14 @@ def main() -> None:
     ga_generations=args.ga_generations,
     ga_pop_size=args.ga_pop_size,
     n_ga_runs=args.n_ga_runs,
+    ga_structure_weight=args.ga_structure_weight,
+    ga_carry_over=not args.no_ga_carry_over,
+    holdout_frac=args.holdout_frac,
+    real_replay_ratio=args.real_replay_ratio,
+    dihedral_augment=not args.no_dihedral_augment,
     batch_size=args.batch_size,
     lr=args.lr,
+    weight_decay=args.weight_decay,
     arch=args.arch,
     hparams=json.loads(args.hparams) if args.hparams else None,
     checkpoint=args.checkpoint,
