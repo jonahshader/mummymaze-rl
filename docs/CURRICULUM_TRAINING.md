@@ -170,6 +170,35 @@ Validation win probability counting unwinnable levels, mean of the last 4 epochs
 
 Limits: three seeds, 16 epochs, one checkpoint, one machine. Training is not repeatable to the last digit at a fixed seed on this GPU, so a seed's number moves a little run to run. The arms differ in how many states an epoch has (rotations and replay multiply it), so "16 epochs" is not the same number of gradient steps in every arm; the real-levels-only control matches the first arm's steps exactly. The "old GA" arms still use the new random-level generator, which is not switchable.
 
+### Pacing sweep (2026-12-07, commit `433a61e`, desktop): stopped after one seed, flat after about 10 epochs
+
+How many epochs a round gets, at a fixed 32 epochs: 1, 2 or 4 epochs a round, so 32, 16 or 8 rounds. Planned at three seeds an arm, one run at a time; stopped by hand after seed 0, in the first run of seed 1, to change the loop first (`TODO.md`, *Fix the epoch's size*). Driver script and logs in `logs/pacing-sweep/`, checkpoints in `checkpoints/pacing-sweep/<name>/`, wandb project `mummymaze-curriculum`.
+
+```
+uv run python -m experiments.curriculum_gs6 \
+  --checkpoint checkpoints/resnet-attn-width4/epoch050 \
+  --arch resnet-attn --hparams '{"attn_res": true, "width": 4}' \
+  --n-ga-runs 64 --ga-pop-size 16 --ga-generations 20 --n-random-levels 1024 \
+  --batch-size 2048 --target-log-wp -0.3 --lr 3e-4 \
+  --win-prob-threshold 1.1 --n-rounds <32|16|8> --max-epochs-per-round <1|2|4> --seed <seed> \
+  --checkpoint-dir checkpoints/pacing-sweep/<name> --wandb-project mummymaze-curriculum
+```
+
+Validation win probability counting unwinnable levels, against the 0.773 baseline:
+
+| Run | Epochs a round | Seed | wandb | Mean of last 4 epochs | Best epoch | Wall time |
+|---|---|---|---|---|---|---|
+| `pace-e1-s0` | 1 | 0 | `bshx72s7` | 0.807 | 0.818 | 32 min |
+| `pace-e2-s0` | 2 | 0 | `wagwepj0` | 0.796 | 0.814 | 19 min |
+| `pace-e4-s0` | 4 | 0 | `rmnmsi67` | 0.808 | 0.813 | 12 min |
+| `pace-e1-s1` | 1 | 1 | `aekx4i18` | interrupted at epoch 23 of 32: 0.777, after 0.78 to 0.795 from epoch 2 on | 0.795 | |
+
+- **One seed an arm, so only a large effect of pacing could show, and none does**: the three arms end within 0.012 of each other, and seeds differ by about 0.01.
+- **Nothing is gained after about 10 epochs.** Every run reaches its level by epoch 6 to 12 and stays there to epoch 32; the 16-epoch comparison's 0.805 is where the 32-epoch runs end. The one seed-1 run sat lower, 0.78 to 0.795, and was drifting down when stopped. One seed and a part of another: the first evidence on length, not a settled plateau.
+- **The GA's levels do not get longer over 32 rounds**: a median of 10 to 12 moves and about 100 states in every round of every run. Held-out round win probability stays near 0.6, so the GA does keep finding levels at its target.
+- **The arms are not equal in steps.** One epoch a round ends with 622,000 generated training states and a 38 s epoch; four epochs a round ends with far fewer levels and a 17 s epoch.
+- A run alone on the 5090 held 28 GB. Nothing else used the GPU but the desktop (about 2.4 GB).
+
 ## Decisions & dead ends
 
 - 2026-03-27: Train on GA levels only and hold every real level out, so that validation on real levels measures generalization and not memorization.

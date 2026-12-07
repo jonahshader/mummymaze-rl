@@ -14,7 +14,7 @@ In Jonah's order (`docs/IDEAS.md`): first a training process and architecture th
 - **It now ends above where it started, which no earlier run did.** Over three seeds of 16 epochs from `epoch050`: 0.805 with all changes, 0.788 for the same steps on real levels only, 0.760 for the loop as it was, against the 0.773 baseline. Replay of real levels is the largest single piece; the new GA adds about 0.011 on top. These are short runs: the direction is established, the size is not.
 - **λ-weighted BC was built and is off**: it lowered validation in every seed.
 - **Runs 1 to 3 all ended below their start** once their checkpoints were rated with unwinnable levels counted (0.52, 0.76, 0.72).
-- **Nothing has run past 16 epochs on the new loop.** That is the next thing to learn.
+- **32 epochs gained nothing over 16**, in one seed an arm of a pacing sweep stopped early (`CURRICULUM_TRAINING.md`, *Pacing sweep*). The next experiment is a fixed epoch budget with prioritised sampling (`docs/TODO.md`), ahead of the long run in *Next* below.
 - **Speed**: a 16-epoch run at run 2's sizes takes 4 to 8 minutes on the desktop. A round's GA is about 30 s, and an epoch grows from about 2 s to 8 s as levels accumulate (rotations and replay make an epoch about 180,000 states by round 3).
 - **The viewer's Curriculum tab** runs the same loop, with the new settings and a baseline line on its plot. It has been compiled and unit-tested, and Jonah ran run 3 from an earlier version of it; the current version has not been seen on screen.
 - **The suite passes on the desktop** (75 Python tests, 35 Rust tests, 2026-12-07).
