@@ -38,7 +38,8 @@ enum EntityKind {
     Trap2,
 }
 
-/// Try up to 20 random cells to find one not in `occupied`.
+/// Try up to 20 random cells to find one not in `occupied`, then fall back to
+/// the first free cell in row-major order. `None` only if every cell is taken.
 pub(crate) fn find_unoccupied_cell(
     n: i32,
     occupied: &HashSet<(i32, i32)>,
@@ -51,7 +52,31 @@ pub(crate) fn find_unoccupied_cell(
             return Some((r, c));
         }
     }
-    None
+    (0..n)
+        .flat_map(|r| (0..n).map(move |c| (r, c)))
+        .find(|cell| !occupied.contains(cell))
+}
+
+/// A random cell for the player: free of other entities and not the exit cell.
+///
+/// The player wins by standing on the exit cell at the end of a turn
+/// (`docs/GAME_RULES.md`), so a level that starts the player there is won by
+/// waiting unless a mummy is close enough to catch them first.
+fn find_player_cell(level: &Level, rng: &mut impl Rng) -> Option<(i32, i32)> {
+    let mut occupied = occupied_cells(level, false);
+    occupied.insert((level.exit_row, level.exit_col));
+    find_unoccupied_cell(level.grid_size, &occupied, rng)
+}
+
+/// Move the player off the exit cell, if a mutation or crossover put it there.
+pub fn repair_player_on_exit(level: &mut Level, rng: &mut impl Rng) {
+    if (level.player_row, level.player_col) != (level.exit_row, level.exit_col) {
+        return;
+    }
+    if let Some((r, c)) = find_player_cell(level, rng) {
+        level.player_row = r;
+        level.player_col = c;
+    }
 }
 
 /// Toggle a random interior wall bit on both adjacent cells.
@@ -141,13 +166,11 @@ pub fn mutate_entity(level: &Level, rng: &mut impl Rng) -> Level {
     out
 }
 
-/// Move the player to an unoccupied cell.
+/// Move the player to an unoccupied cell other than the exit.
 pub fn mutate_player(level: &Level, rng: &mut impl Rng) -> Level {
     let mut out = level.clone();
-    let n = level.grid_size;
-    let occupied = occupied_cells(&out, false);
 
-    if let Some((nr, nc)) = find_unoccupied_cell(n, &occupied, rng) {
+    if let Some((nr, nc)) = find_player_cell(level, rng) {
         out.player_row = nr;
         out.player_col = nc;
     }
@@ -266,7 +289,7 @@ pub fn mutate_remove_entity(level: &Level, rng: &mut impl Rng) -> Option<Level> 
     Some(out)
 }
 
-/// Move the exit to a random border cell/side.
+/// Move the exit to a random border cell/side other than the player's cell.
 pub fn mutate_exit(level: &Level, rng: &mut impl Rng) -> Level {
     let mut out = level.clone();
     let n = level.grid_size;
@@ -282,15 +305,21 @@ pub fn mutate_exit(level: &Level, rng: &mut impl Rng) -> Level {
         _ => {}
     }
 
-    // Pick a new random border position: side (0-3) + position along that side
-    let side = rng.random_range(0..4u8);
-    let p = rng.random_range(0..n);
-
-    let (er, ec, mask, wall_bit) = match side {
-        0 => (0, p, EXIT_N, WALL_N),         // North border
-        1 => (n - 1, p, EXIT_S, WALL_S),     // South border
-        2 => (p, 0, EXIT_W, WALL_W),         // West border
-        _ => (p, n - 1, EXIT_E, WALL_E),     // East border
+    // Pick a new random border position: side (0-3) + position along that side.
+    // At most two of the 4n positions (a corner's two sides) are the player's
+    // cell, so the loop ends.
+    let (er, ec, mask, wall_bit) = loop {
+        let side = rng.random_range(0..4u8);
+        let p = rng.random_range(0..n);
+        let pick = match side {
+            0 => (0, p, EXIT_N, WALL_N),         // North border
+            1 => (n - 1, p, EXIT_S, WALL_S),     // South border
+            2 => (p, 0, EXIT_W, WALL_W),         // West border
+            _ => (p, n - 1, EXIT_E, WALL_E),     // East border
+        };
+        if (pick.0, pick.1) != (out.player_row, out.player_col) {
+            break pick;
+        }
     };
 
     let new_idx = (ec + er * 10) as usize;
@@ -408,5 +437,72 @@ pub fn mutate_with_config(level: &Level, rng: &mut impl Rng, config: &GaConfig) 
     }
 
     repair_gate(&mut result);
+    repair_player_on_exit(&mut result, rng);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ga::random_level::{generate_random_solvable, RandomLevelConfig};
+    use crate::ga::{crossover, CrossoverMode};
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    fn player_on_exit(l: &Level) -> bool {
+        l.player_row == l.exit_row && l.player_col == l.exit_col
+    }
+
+    fn seed_levels(gs: i32, count: u64) -> Vec<Level> {
+        let config = RandomLevelConfig::for_grid_size(gs);
+        (0..count)
+            .filter_map(|i| generate_random_solvable(&mut StdRng::seed_from_u64(i), &config))
+            .collect()
+    }
+
+    /// No operator may start the player on the exit cell.
+    #[test]
+    fn no_operator_puts_player_on_exit() {
+        let levels = seed_levels(6, 200);
+        assert!(levels.iter().all(|l| !player_on_exit(l)), "generator");
+        let config = GaConfig::default();
+        let mut rng = StdRng::seed_from_u64(7);
+        let mut counts: Vec<(&str, usize, usize)> = Vec::new();
+        let mut count = |name: &'static str, l: Level| {
+            match counts.iter_mut().find(|c| c.0 == name) {
+                Some(c) => { c.1 += player_on_exit(&l) as usize; c.2 += 1; }
+                None => counts.push((name, player_on_exit(&l) as usize, 1)),
+            }
+        };
+        for (i, l) in levels.iter().enumerate() {
+            let other = &levels[(i * 7 + 3) % levels.len()];
+            for _ in 0..20 {
+                count("mutate_player", mutate_player(l, &mut rng));
+                count("mutate_exit", mutate_exit(l, &mut rng));
+                count("mutate_with_config", mutate_with_config(l, &mut rng, &config));
+                for mode in CrossoverMode::ALL {
+                    count(mode.as_str(), crossover(l, other, &mut rng, mode));
+                }
+            }
+        }
+        // A GA-like chain: 50 generations of mutation and crossover.
+        let mut pop = levels.clone();
+        for _ in 0..50 {
+            pop = (0..pop.len())
+                .map(|i| {
+                    if rng.random_bool(0.2) {
+                        let j = rng.random_range(0..pop.len());
+                        crossover(&pop[i], &pop[j], &mut rng, CrossoverMode::ALL[i % 4])
+                    } else {
+                        mutate_with_config(&pop[i], &mut rng, &config)
+                    }
+                })
+                .collect();
+            for l in &pop {
+                count("ga_chain", l.clone());
+            }
+        }
+        let bad: Vec<_> = counts.iter().filter(|c| c.1 > 0).collect();
+        assert!(bad.is_empty(), "player on exit (operator, count, of): {bad:?}");
+    }
 }

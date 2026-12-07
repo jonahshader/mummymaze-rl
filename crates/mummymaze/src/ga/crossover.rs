@@ -4,7 +4,7 @@ use crate::parse::{Level, WALL_E, WALL_N, WALL_S, WALL_W};
 use rand::Rng;
 
 use super::CrossoverMode;
-use super::mutation::{find_unoccupied_cell, repair_gate};
+use super::mutation::{find_unoccupied_cell, repair_gate, repair_player_on_exit};
 
 /// Dispatch crossover to the selected mode.
 pub fn crossover(a: &Level, b: &Level, rng: &mut impl Rng, mode: CrossoverMode) -> Level {
@@ -15,6 +15,9 @@ pub fn crossover(a: &Level, b: &Level, rng: &mut impl Rng, mode: CrossoverMode) 
         CrossoverMode::FeatureLevel => crossover_feature_level(a, b, rng),
     };
     repair_gate(&mut result);
+    // Swap-entities and region take the player from one parent and the exit
+    // from the other, and feature-level places the player anywhere.
+    repair_player_on_exit(&mut result, rng);
     result
 }
 
