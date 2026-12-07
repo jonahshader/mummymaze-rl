@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Training an RL agent to play Mummy Maze Deluxe using JAX. See `docs/IDEAS.md` for goals and research directions.
+Training an RL agent to play Mummy Maze Deluxe using JAX, in order to generate levels whose difficulty matches what a human perceives. See `docs/IDEAS.md` for goals and research directions, and `docs/TODO.md` for what is open now.
 
 This file holds what nearly every session needs. Rules for one area go in that directory's `CLAUDE.md` (`src/`, `crates/`), and `docs/CLAUDE.md` indexes the docs.
 
@@ -30,9 +30,17 @@ This file holds what nearly every session needs. Rules for one area go in that d
 
 Commit directly to `main` and push eagerly, as soon as a commit is checked. This is a solo repo with no pull requests, so this overrides the harness defaults of branching first and of pushing only when asked. Keep commits atomic, one logical change each.
 
+## Running Things
+
+The machine is shared with training runs from other projects. Before starting anything that takes the GPU or most of the cores, such as a training run, a release build or the full test suite, check that nothing else is running (`nvidia-smi`, `uptime`), and ask if something is.
+
+A training result is recorded in the tracked docs, not left in a log (`docs/CLAUDE.md`, *Recording a result*).
+
 ## Documentation Hygiene
 
 Keep docs accurate — when changing code, update any docs that reference it, in the same commit. Prefer pointing to source of truth (code, tests) over duplicating details that go stale. If a document has served its purpose (e.g., a planning doc for completed work), delete it and move anything still open to `docs/TODO.md`. The rules and the index are in `docs/CLAUDE.md`.
+
+When you find a pre-existing problem while working on something else, such as a latent bug, dead code or a stale doc, fix it in its own commit if the fix is obvious and low-risk. Otherwise add it to `docs/TODO.md`. Either way, tell Jonah what you found.
 
 ## Working with Claude
 
@@ -42,4 +50,4 @@ In design discussions, work through one fork at a time and give a short recommen
 
 ## Roles
 
-A session has no role unless its kickoff names one. No role docs exist yet; a research role is planned (`docs/TODO.md`, *Research track*).
+A session has no role unless its kickoff names one, and no role docs exist. How a training result is recorded is in `docs/CLAUDE.md`, *Recording a result*.

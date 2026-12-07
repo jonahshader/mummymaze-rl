@@ -22,6 +22,8 @@ Runtime type and shape checking via jaxtyping + beartype: `src/__init__.py` inst
 
 `mummymaze_rust` is typed by a hand-written stub, `crates/mummymaze/mummymaze_rust.pyi` (`crates/CLAUDE.md`). Its dict returns are `TypedDict`s that exist only in the stub, so a module that names one in an annotation needs `from __future__ import annotations`.
 
+Notebooks have their outputs stripped by a git filter that runs `uv run jupyter nbconvert`. It needs the `notebooks` dependency group (`uv sync --group notebooks --inexact`); without it every `git status` prints filter errors and the notebooks show as modified.
+
 Avoid `__init__.py` re-exports — vulture can't trace them, causing false negatives. Import directly from submodules.
 
 ## Workflow
