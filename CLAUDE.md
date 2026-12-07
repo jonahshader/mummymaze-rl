@@ -34,7 +34,7 @@ Commit directly to `main` and push eagerly, as soon as a commit is checked. This
 
 The machine is shared with training runs from other projects. Before starting anything that takes the GPU or most of the cores, such as a training run, a release build or the full test suite, check that nothing else is running (`nvidia-smi`, `uptime`), and ask if something is.
 
-A training result is recorded in the tracked docs, not left in a log (`docs/CLAUDE.md`, *Recording a result*).
+A training result is recorded in the tracked docs, not left in a log (`docs/roles/research.md`, *Recording*).
 
 ## Documentation Hygiene
 
@@ -50,4 +50,4 @@ In design discussions, work through one fork at a time and give a short recommen
 
 ## Roles
 
-A session has no role unless its kickoff names one, and no role docs exist. How a training result is recorded is in `docs/CLAUDE.md`, *Recording a result*.
+A session has no role unless its kickoff names one. A named role has a doc to read before doing anything else. A research lead runs the training track with Jonah turn by turn (`docs/roles/research.md`): setting up, running and reading runs, and what a recorded result carries.

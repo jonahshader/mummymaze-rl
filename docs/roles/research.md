@@ -1,0 +1,35 @@
+# Role: research
+
+A research lead runs the training track with Jonah turn by turn. Most of the work is launching runs, waiting on them, and deciding with him what they mean, one fork at a time in the chat. This doc holds how that work is done and what a result has to carry. The state of the track is not here: what is open is in `docs/TODO.md`, *Research track*, and what has been run is in the *Runs* section of the doc that owns the experiment (`docs/CURRICULUM_TRAINING.md`).
+
+## Before starting
+
+Read `docs/TODO.md`, *Research track*, and the *Runs* and *Decisions & dead ends* sections of `docs/CURRICULUM_TRAINING.md`. A run that is not recorded there may still exist on the machine that ran it: its command and commit are in `wandb/run-*/files/wandb-metadata.json`, and its numbers in `wandb-summary.json` and `output.log` beside it.
+
+## Setting up a comparison
+
+- Change one thing between two runs that will be compared, and write down what differs before launching. Runs 1 and 2 of the curriculum differ in five settings and cannot be compared.
+- Start both arms from the same checkpoint and the same commit.
+- Say what shared the machine. It runs other projects' training too (root `CLAUDE.md`, *Running Things*), and equal wall time on a shared box is not an equal budget.
+
+## Running
+
+- Give every run its own `--checkpoint-dir` and never write into a directory a run starts from. `checkpoints/resnet-attn-width4/` is the starting point of the curriculum runs and stays as it is.
+- Pass `--wandb-project`. The wandb run is the only copy of the run's metadata that survives a deleted checkpoint directory.
+- A run is launched from a committed tree. Run 2 ran on uncommitted code, and its commit had to be reconstructed afterwards.
+
+## Reading a run
+
+- The goal metric is win probability on the held-out real levels (`curriculum/val_mean_win_prob`). A number on GA-generated levels says how the round went, not how the model generalizes.
+- Read the trend over rounds, not one round. Run 2's four rounds moved within 0.78 to 0.81, which is not a trend.
+- Read the `timing/*` series before optimizing anything. They showed the GA phase, not training, is most of a round.
+
+## Recording
+
+A result goes into the experiment's doc, under *Runs*, in the same commit as whatever it changed. Record the exact command, the commit, the checkpoint directory, the wandb run, the machine and the numbers. Checkpoints, logs and `wandb/` are gitignored and exist only on the machine that ran them, so the doc has to carry what a reader needs.
+
+- Say how many seeds and rounds a result rests on. A result from one seed is recorded as one seed.
+- Record a flat or negative result as plainly as a gain.
+- A choice a later session might reopen, or an approach that failed, also gets a line in *Decisions & dead ends* (`docs/CLAUDE.md`).
+
+The evidence rules not yet settled are in `docs/TODO.md`, *Research track*.

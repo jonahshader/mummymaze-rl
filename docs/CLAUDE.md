@@ -8,20 +8,10 @@ A design still being worked out across sessions goes in a `docs/scratch_<topic>.
 
 A doc that accumulates decisions ends with an append-only *Decisions & dead ends* section of dated one-liners. The body states each rule in the present tense and the section holds only why. An entry belongs there if it is a choice a future session might reopen, with the reason, or an approach that was tried and rejected, with how it failed.
 
-## Recording a result
-
-A training result goes into the doc that owns the experiment (`CURRICULUM_TRAINING.md`, *Runs*) in the same commit as whatever it changed. Record the exact command, the commit, the checkpoint directory, the wandb run, the machine and the numbers. Checkpoints, logs and `wandb/` are gitignored and exist only on the machine that ran them, so the doc has to carry what a reader needs. The command and commit of a past run can be recovered from `wandb/run-*/files/wandb-metadata.json`.
-
-- Change one thing between two runs that will be compared, and write down what differs before launching.
-- Say how many seeds and rounds a result rests on. A result from one seed is recorded as one seed.
-- Record a flat or negative result as plainly as a gain.
-- The goal metric is win probability on the held-out real levels. A number on GA-generated levels says how the round went, not how the model generalizes.
-
-The rules still to be settled are in `TODO.md`, *Research track*.
-
 ## Index
 
 - `TODO.md` holds outstanding work, and is the only backlog. Delete an item when it ships.
+- `roles/research.md` covers the research lead: setting up a comparison, running and reading a run, and what a recorded result carries. Update it when a rule of evidence or the way runs are launched and recorded changes.
 - `GAME_RULES.md` is the verified game rules spec, checked against the original binary. Update it only with a rule change that passes `tests/test_jax_solutions.py`.
 - `BINARY_ANALYSIS.md` holds the Ghidra notes on `WinMM.exe`: function addresses and what each does. Update it when more of the binary is reverse-engineered.
 - `solutions.txt` is a human walkthrough from GameFAQs. It is test data for `tests/test_solutions.py`, not a doc to edit.
