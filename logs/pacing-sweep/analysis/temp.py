@@ -6,7 +6,7 @@ import src.train.ga as ga
 from src.train.legal_actions import masked_policy_probs
 from src.train.checkpoint import load_model_weights
 from src.train.dataset import load_bc_dataset
-from src.train.curriculum_loop import _real_levels
+from src.train.dataset import real_levels as _real_levels
 
 datasets, sources = load_bc_dataset(Path("mazes"))
 val = [l for l in _real_levels(sources[6], datasets[6].bank.val_indices, Path("mazes")) if m.solve(l) is not None]

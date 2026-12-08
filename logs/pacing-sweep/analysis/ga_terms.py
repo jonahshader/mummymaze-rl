@@ -6,7 +6,7 @@ import mummymaze_rust as m
 from src.train.checkpoint import load_model_weights
 from src.train.dataset import load_bc_dataset
 from src.train.ga import compute_policy_win_probs_batched
-from src.train.curriculum_loop import _real_levels
+from src.train.dataset import real_levels as _real_levels
 
 run = Path(sys.argv[1]); seed = int(sys.argv[2])
 datasets, sources = load_bc_dataset(Path("mazes"))

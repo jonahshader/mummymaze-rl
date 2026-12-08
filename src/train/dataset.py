@@ -223,3 +223,42 @@ def subset_train_levels(
       train_mask=ds.train_mask & jnp.asarray(keep_state),
     )
   return out
+
+
+def real_levels(
+  sources: list[tuple[str, int]],
+  indices: object,
+  maze_dir: Path,
+) -> list[mummymaze_rust.Level]:
+  """The real levels at `indices` of a level bank, as Rust Level objects."""
+  wanted = set(int(x) for x in np.asarray(indices))
+
+  # Group by file to avoid re-parsing
+  by_file: dict[str, list[int]] = {}
+  for idx in sorted(wanted):
+    if idx < len(sources):
+      stem, sub = sources[idx]
+      by_file.setdefault(stem, []).append(sub)
+
+  levels = []
+  for stem, subs in by_file.items():
+    try:
+      all_in_file = mummymaze_rust.parse_file(str(maze_dir / f"{stem}.dat"))
+      for sub in subs:
+        if sub < len(all_in_file):
+          levels.append(all_in_file[sub])
+    except Exception:
+      continue
+
+  return levels
+
+
+def solvable(levels: list[mummymaze_rust.Level]) -> list[mummymaze_rust.Level]:
+  """The levels BFS finds a solution for.
+
+  A level with none scores 0 under any policy, so a mean policy win
+  probability is taken over these: the validation set of the curriculum loop
+  and of `experiments/rate_checkpoint.py`. The bank keeps the others, with
+  no states.
+  """
+  return [lev for lev in levels if mummymaze_rust.solve(lev) is not None]

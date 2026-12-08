@@ -5,7 +5,7 @@ import numpy as np
 from src.train.checkpoint import load_model_weights
 from src.train.dataset import load_bc_dataset
 from src.train.ga import compute_policy_win_probs_batched
-from src.train.curriculum_loop import _real_levels
+from src.train.dataset import real_levels as _real_levels
 
 datasets, sources = load_bc_dataset(Path("mazes"))
 bank = datasets[6].bank

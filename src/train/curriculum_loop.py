@@ -61,7 +61,7 @@ import numpy as np
 import optax
 
 from src.train.augment import augment_dataset, dihedral_variants
-from src.train.dataset import BCDataset
+from src.train.dataset import BCDataset, real_levels, solvable
 from src.train.ga import (
   Individual,
   MultiGAGenerationResult,
@@ -278,8 +278,8 @@ def curriculum_loop(
     real_sources = session.sources[grid_size]
     # A level with no solution scores 0 under any policy, so it is left out
     # of the validation set: the bank keeps such levels, with no states.
-    val_split = _real_levels(real_sources, bank.val_indices, maze_dir)
-    val_levels_gs6 = [lev for lev in val_split if mummymaze_rust.solve(lev) is not None]
+    val_split = real_levels(real_sources, bank.val_indices, maze_dir)
+    val_levels_gs6 = solvable(val_split)
     print(
       f"Validation set: {len(val_levels_gs6)} real gs={grid_size} levels "
       f"({len(val_split) - len(val_levels_gs6)} with no solution left out)"
@@ -345,7 +345,7 @@ def curriculum_loop(
     fitness_expr = f"-abs(log_policy_win_prob - ({target_log_wp}))"
     run_exprs: list[str] | None = None
     if ga_structure_weight > 0:
-      real_train = _real_levels(real_sources, bank.train_indices, maze_dir)
+      real_train = real_levels(real_sources, bank.train_indices, maze_dir)
       shapes = [
         (e["bfs_moves"], e["n_states"])
         for e in mummymaze_rust.ga_evaluate_batch(real_train)
@@ -709,34 +709,6 @@ def round_seeds(seed: int, round_idx: int | None) -> tuple[int, int]:
     derive_seed(seed, "random_levels", index),
     derive_seed(seed, "ga", index),
   )
-
-
-def _real_levels(
-  sources: list[tuple[str, int]],
-  indices: object,
-  maze_dir: Path,
-) -> list[mummymaze_rust.Level]:
-  """The real levels at `indices` of a level bank, as Rust Level objects."""
-  wanted = set(int(x) for x in np.asarray(indices))
-
-  # Group by file to avoid re-parsing
-  by_file: dict[str, list[int]] = {}
-  for idx in sorted(wanted):
-    if idx < len(sources):
-      stem, sub = sources[idx]
-      by_file.setdefault(stem, []).append(sub)
-
-  levels = []
-  for stem, subs in by_file.items():
-    try:
-      all_in_file = mummymaze_rust.parse_file(str(maze_dir / f"{stem}.dat"))
-      for sub in subs:
-        if sub < len(all_in_file):
-          levels.append(all_in_file[sub])
-    except Exception:
-      continue
-
-  return levels
 
 
 def _ga_stats(individuals: list[Individual]) -> dict[str, float] | None:

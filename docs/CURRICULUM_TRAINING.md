@@ -10,7 +10,7 @@ With a uniformly random policy, GA-minimizing win probability produces levels th
 
 ## Why not just use BC?
 
-Behavioral cloning on the real levels (BFS-optimal actions) plateaus at ~65% mean win probability on a held-out validation set. The model memorizes the training levels but doesn't generalize — it hasn't learned the underlying reasoning needed for novel positions.
+Behavioral cloning on the real levels (BFS-optimal actions) does not carry over to levels it was not trained on. The BC checkpoint `epoch050` wins nearly every solvable gs=6 training level (*Pacing sweep* below), and of the solvable validation levels 0.814 at gs=6, 0.605 at gs=8 and 0.569 at gs=10, which is 0.66 over the three (*Rating of the starting checkpoint* below). The model memorizes the training levels but doesn't generalize — it hasn't learned the underlying reasoning needed for novel positions.
 
 ## The curriculum approach
 
@@ -82,6 +82,25 @@ The defaults of `curriculum_loop()`, of the script's flags and of the viewer's C
 ## Runs
 
 Runs 1 to 3 are on the wandb project `mummymaze-curriculum`, one seed each, on the RTX 5090 desktop. Checkpoints and logs are on that machine only. Their validation numbers are in the measure of the time, which left out unwinnable levels (see below). Open work that follows from them is in `TODO.md`.
+
+Every win probability recorded before commit `390c120` (2026-12-08), which is every number in this section but the rating of the starting checkpoint just below, is under the win-probability solve of the time, under which `epoch050` read 0.810 on the solvable gs=6 validation levels; under the solve as it is now it reads 0.814, and none of those numbers has been rated again.
+
+### Rating of the starting checkpoint (2026-12-08, commit `1c2d01d` plus `experiments/rate_checkpoint.py`, which this record was committed with; desktop)
+
+```
+uv run python -m experiments.rate_checkpoint checkpoints/resnet-attn-width4/epoch050 \
+  --grid-sizes 6 8 10 --split val
+```
+
+Mean policy win probability over the validation split's levels that BFS can solve, a level the policy cannot win counting as 0:
+
+| Grid size | Mean win probability | Solvable levels | Unsolvable, left out | Reading 0 |
+|---|---|---|---|---|
+| 6 | 0.814 | 168 | 8 | 1 |
+| 8 | 0.605 | 196 | 8 | 1 |
+| 10 | 0.569 | 155 | 1 | 0 |
+
+Over the 519 levels of the three sizes it is 0.662, which is the "about 65%" this doc used to give for BC without saying what it was over. The checkpoint was trained on all three sizes, and plays the smallest best. One run on the GPU; a win probability is good to about two decimal places (*Decisions & dead ends*, 2026-12-06).
 
 ### Run 1 (2026-03-28, commit `1a32e9d`, wandb `904u46d5`): the curriculum outpaced the model
 
