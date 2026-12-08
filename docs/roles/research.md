@@ -22,6 +22,7 @@ Read `prompt_training.md`, then the *Runs* and *Decisions & dead ends* sections 
 
 A change to the loop is tested with a few short runs before any long one: the same checkpoint, a fixed number of epochs (`--win-prob-threshold 1.1` puts the threshold out of reach, so `--n-rounds` times `--max-epochs-per-round` is exact), three seeds an arm, and the mean of the last four epochs' validation. At run 2's sizes a 16-epoch run takes 4 to 8 minutes. `CURRICULUM_TRAINING.md`, *Comparison of the loop's changes*, is the worked example, including a control that spends the same steps on real levels only.
 
+- A BC run on all three grid sizes does not fit beside anything: next to one gs=6 BC run (15 GB) it ran out of memory in its first epoch, on an allocation of 7.7 GB (2026-12-08). Run it alone.
 - Two such runs fit on the 5090 at once and a third does not: two together take about 15 GB each whatever `XLA_PYTHON_CLIENT_MEM_FRACTION` says, a run alone reserves 28 GB (measured 2026-12-07, which leaves about 2.5 GB for the desktop), and the process that starts last dies with an out-of-memory error, sometimes after it has begun. Run at most two at a time, and nothing else on the GPU beside them, tests included.
 - Training is not repeatable to the last digit at a fixed seed on this GPU, and after a round or two the GA picks different levels. Two runs of one seed differ by a little; three seeds differ by about 0.01 in final validation.
 - A run loads the code as it is when the run starts. Commit before launching a batch, and don't edit the loop while one runs.
@@ -52,6 +53,14 @@ agy -p "$(cat prompt.txt)" --model gemini-4-neon-high --sandbox --print-timeout 
 - In the working tree, print mode exits with no output as soon as the model wants a shell command, because headless mode cannot ask for the permission; a `permissions.allow` list passed through `--settings` did not help, and `--mode auto` is not available on this account. In a fresh clone the default mode ran to completion (2026-12-07).
 - Give it the files to read and the questions, and leave your own conclusions out, so its read is not anchored on yours. Ask it to say which claims it checked against data.
 - Check its checkable claims before acting on them, and record which were checked. `scratch_curriculum_review.md` is the worked example.
+
+## Delegating
+
+Jonah's preference (2026-12-08): subagents run on Opus for most work, passed explicitly. Keep the session's own model for an agent whose job is a hard design question or subtle correctness, and say so.
+
+- Two agents in one working tree collide: one's tests ran against the other's half-made edit, and neither can commit safely. Give a second agent files the first does not touch and have it leave its work uncommitted, or wait.
+- An agent stops where the usage limit stops it, with its commits so far in place. Resume it with a message once the limit resets.
+- Launch a run so that it outlives the session, as `logs/bc-canonical/run.sh` is launched: `setsid nohup`, with its log and a line per start and end under `logs/`.
 
 ## Handing off
 
