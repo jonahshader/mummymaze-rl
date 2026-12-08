@@ -21,10 +21,17 @@ In Jonah's order (`docs/IDEAS.md`): first a training process and architecture th
 
 ## Next (in order)
 
-1. A longer run of the new loop at its defaults, from `epoch050`, with wandb, and a real-levels-only control of the same length beside it. The comparison's command is in `CURRICULUM_TRAINING.md`; drop `--win-prob-threshold 1.1` and the round and epoch caps of the short runs, and choose the threshold with item 2 in mind.
-2. Decide how a round should end. Held-out round win probability stays at 0.50 to 0.64 against a threshold of 0.75, so at the current settings every round runs to its epoch cap (`docs/TODO.md`).
-3. Close the gap in solution length: GA levels are 10 to 16 moves at the median against 20 for real levels, at the same state count.
-4. Rate `epoch050` on grid sizes 8 and 10, which settles the doc's "about 65%".
+Agreed with Jonah late on 2026-12-07, after the pacing sweep and Gemini's second review (`docs/scratch_curriculum_review.md`). The items are in `docs/TODO.md`.
+
+1. Cheap fixes that every later number depends on: mask illegal actions before the softmax in the win-probability evaluation, space the random-level seeds of consecutive rounds, and add a test that a real red level, transposed and recoloured white, has the same solution length and replays.
+2. Canonicalize what the model sees: every red level is transposed to a white one before the model, and its moves swapped back after. The engines keep the red rule. The GA then makes white levels only, so red mummies with a gate cannot arise, and every level has the same four symmetries.
+3. Retrain the starting model from scratch on canonical input, as a learning curve: a quarter, a half and all of the real training levels, with rotations and mirrors. It gives the new baseline, the real-levels control the comparison lacked, and whether validation is still rising with data. Rate it on grid sizes 8 and 10 too.
+4. Decide from the curve. Still rising with data: go on with the curriculum (5 to 8). Flat: architecture first (Gemini singles out global average pooling before the action head and no positional encoding).
+5. Fix the loop: a fixed epoch budget, which also keeps real replay at half; size targets stratified over the real levels' lengths; no near-copies of a run's earlier levels.
+6. A short comparison of that loop against real levels only with the same augmentation and steps, three seeds, from the new checkpoint.
+7. If it wins: what should rise over rounds, prioritised sampling, and a cap on the pool, one at a time.
+8. The long run, with its control.
+9. The goal's own test, which nothing above measures: a check against human difficulty, and the viewer path for generating levels with the trained model.
 
 ## Waiting on Jonah
 
