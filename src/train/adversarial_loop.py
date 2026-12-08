@@ -20,6 +20,7 @@ import numpy as np
 from src.train.config import TrainState
 from src.train.ga import GenerationResult, MapElitesArchive, run_ga
 from src.train.inference import make_obs_and_forward
+from src.train.seeds import derive_seed
 from src.train.loop import RoundEndFn, training_loop
 from src.train.model import DEFAULT_ARCH
 from src.train.reporter import FileReporter, MetricsReporter
@@ -148,7 +149,7 @@ def make_ga_round_end(
         pop_size=ga_pop_size,
         generations=ga_generations,
         fitness_expr=fitness_expr,
-        seed=seed + round_idx + 1,
+        seed=derive_seed(seed, "ga", round_idx),
         archive=archive,
         on_generation=_on_generation,
       )

@@ -27,6 +27,7 @@ from src.env.level_load import exit_cell
 from src.env.obs import observe
 from src.env.types import LevelData
 from src.train.legal_actions import legal_action_mask, masked_policy_probs
+from src.train.seeds import derive_seed
 from src.train.wire import next_power_of_2, state_tuples_to_env_states
 
 
@@ -715,7 +716,7 @@ def run_multi_ga(
   for run_idx, seeds in enumerate(run_seeds):
     if not seeds:
       continue
-    run_rng = random.Random(seed + run_idx)
+    run_rng = random.Random(derive_seed(seed, "ga_pad", run_idx))
     while len(seeds) < pop_size:
       parent = seeds[run_rng.randint(0, len(seeds) - 1)]
       seeds.append(
@@ -733,7 +734,11 @@ def run_multi_ga(
 
   # Scatter eval results to per-run populations
   runs: list[_RunState] = [
-    _RunState(population=[], rng=random.Random(seed + i), best_ever=None)
+    _RunState(
+      population=[],
+      rng=random.Random(derive_seed(seed, "ga_run", i)),
+      best_ever=None,
+    )
     for i in range(n_runs)
   ]
   for e in evals:

@@ -69,6 +69,7 @@ from src.train.ga import (
   run_multi_ga,
 )
 from src.train.lambda_weights import LevelLambdas
+from src.train.seeds import derive_seed
 from src.train.reporter import MetricsReporter
 from src.train.session import setup_training
 from src.train.stopping import stop_after
@@ -355,12 +356,11 @@ def curriculum_loop(
 
     def run_ga(
       round_idx: int | None,
-      random_seed: int,
-      ga_seed: int,
       on_generation: Callable[[MultiGAGenerationResult], None],
     ) -> list[Individual]:
       """One multi-GA: the levels it returns, one per run, none seen before."""
       nonlocal carried
+      random_seed, ga_seed = round_seeds(seed, round_idx)
       seed_levels = mummymaze_rust.generate_random_solvable(
         n_random_levels,
         grid_size=grid_size,
@@ -416,7 +416,7 @@ def curriculum_loop(
     if checkpoint is not None:
       # Warm model — go straight to GA for initial level generation
       print("\nResuming from checkpoint — running multi-GA for initial levels...")
-      individuals = run_ga(None, seed, seed, ga_generation_fn(None))
+      individuals = run_ga(None, ga_generation_fn(None))
       initial_levels = [ind.level for ind in individuals]
       initial_stats = _ga_stats(individuals)
       print(f"  Multi-GA: {len(initial_levels)} levels")
@@ -428,7 +428,7 @@ def curriculum_loop(
       initial_levels = mummymaze_rust.generate_random_solvable(
         n_random_levels,
         grid_size=grid_size,
-        seed=seed,
+        seed=round_seeds(seed, None)[0],
       )
       print(f"  Generated in {time.time() - t0:.1f}s")
 
@@ -623,9 +623,7 @@ def curriculum_loop(
 
       # Fresh random levels for the GA each round
       with timer("ga"):
-        individuals = run_ga(
-          round_idx, seed + round_idx + 1000, seed + round_idx + 1, _on_gen
-        )
+        individuals = run_ga(round_idx, _on_gen)
 
       round_levels = [ind.level for ind in individuals]
       ga_stats = _ga_stats(individuals)
@@ -692,6 +690,20 @@ def _save_levels_jsonl(
   with open(path, "w") as f:
     for level in levels:
       f.write(level.to_json() + "\n")
+
+
+def round_seeds(seed: int, round_idx: int | None) -> tuple[int, int]:
+  """Seeds for a round's random levels and for its GA, under the run's `seed`.
+
+  `round_idx` is None for the initial levels, before round 0. Hashed, so
+  that neither two rounds of a run nor two runs with adjacent seeds draw
+  the same random levels or mutations (`seeds.py`).
+  """
+  index = -1 if round_idx is None else round_idx
+  return (
+    derive_seed(seed, "random_levels", index),
+    derive_seed(seed, "ga", index),
+  )
 
 
 def _real_levels(

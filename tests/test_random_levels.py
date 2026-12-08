@@ -2,6 +2,9 @@
 
 import mummymaze_rust
 
+from src.train.curriculum_loop import round_seeds
+from src.train.seeds import derive_seed
+
 
 def test_generate_random_solvable_basic():
   """Generate levels and verify they are all BFS-solvable."""
@@ -127,3 +130,47 @@ def test_mutate_gate_and_flip_weights():
   assert all(x.has_gate for x in added)
   removed = mummymaze_rust.mutate_batch(levels, 0, **{**zero, "w_remove_gate": 1.0})
   assert not any(x.has_gate for x in removed)
+
+
+def test_rounds_and_adjacent_run_seeds_share_no_random_level():
+  """Each round of a run, and each run, draws its own random levels.
+
+  With `seed + round` for the batch and `seed + i` for its level i, two
+  consecutive rounds, or one round of two adjacent run seeds, shared 1,023
+  of 1,024 levels.
+  """
+  n = 1024
+  batches = {
+    (seed, round_idx): {
+      lev.fingerprint()
+      for lev in mummymaze_rust.generate_random_solvable(
+        n, grid_size=6, seed=round_seeds(seed, round_idx)[0]
+      )
+    }
+    for seed in (0, 1)
+    for round_idx in (None, 0, 1, 2)
+  }
+
+  keys = list(batches)
+  for i, a in enumerate(keys):
+    assert len(batches[a]) > n - 8, f"{a} repeats levels within its batch"
+    for b in keys[i + 1 :]:
+      assert not batches[a] & batches[b], f"{a} and {b} share a level"
+
+
+def test_derived_seeds_are_distinct_and_repeatable():
+  """No two of a run's rounds and GA runs, nor of two runs', get one seed."""
+  seeds = [
+    s
+    for seed in range(4)
+    for round_idx in (None, *range(64))
+    for s in (
+      *round_seeds(seed, round_idx),
+      *(derive_seed(round_seeds(seed, round_idx)[1], "ga_run", r) for r in range(64)),
+    )
+  ]
+  assert len(set(seeds)) == len(seeds)
+  assert all(0 <= s < 2**63 for s in seeds)
+  assert round_seeds(3, 5) == round_seeds(3, 5)
+  # What `seed + round` gave the same seed to
+  assert round_seeds(0, 1) != round_seeds(1, 0)
