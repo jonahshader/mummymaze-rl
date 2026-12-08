@@ -11,7 +11,8 @@ from jaxtyping import Array, Float, Key, PRNGKeyArray, UInt32
 # All model classes must:
 #   - Be eqx.Module subclasses
 #   - Accept (key: PRNGKeyArray) as sole __init__ arg (plus optional **hparams)
-#   - Accept (x: Float[Array, "10 H W"]) and return Float[Array, "5"]
+#   - Accept an `in_channels` hparam (default 10, the width of `observe()`)
+#   - Accept (x: Float[Array, "in_channels H W"]) and return Float[Array, "5"]
 #   - Work for all grid sizes (6/8/10) via global average pooling
 
 # --- Model registry ---
@@ -21,6 +22,15 @@ ModelFactory = Callable[..., eqx.Module]
 MODEL_REGISTRY: dict[str, ModelFactory] = {}
 
 DEFAULT_ARCH = "cnn"
+
+# Channels of `observe()`, and of what a network inside a `CanonicalPolicy`
+# sees: the same without the last one, the flip flag.
+OBS_CHANNELS = 10
+CANONICAL_CHANNELS = 9
+
+# What each action is on the transposed map: N<->W, S<->E, wait stays. It is
+# its own inverse, so it maps logits both ways.
+_TRANSPOSE_ACTIONS = (3, 2, 1, 0, 4)
 
 
 def register_model(name: str) -> Callable[[type[eqx.Module]], type[eqx.Module]]:
@@ -36,12 +46,26 @@ def register_model(name: str) -> Callable[[type[eqx.Module]], type[eqx.Module]]:
 def make_model(arch: str, key: PRNGKeyArray, **hparams: object) -> eqx.Module:
   """Create a model by architecture name, forwarding hparams to __init__.
 
+  `canonical` (bool, default False) is taken out of `hparams` rather than
+  forwarded: with it, the network is built for the 9 canonical channels and
+  returned inside a `CanonicalPolicy`, which still takes the 10-channel
+  observation. It is not a named parameter because callers pass an untyped
+  `**hparams` dict, which a typed keyword would not accept.
+
   Raises KeyError with available architectures if name is unknown.
   """
   if arch not in MODEL_REGISTRY:
     available = ", ".join(sorted(MODEL_REGISTRY))
     raise KeyError(f"Unknown architecture {arch!r}. Available: {available}")
-  return MODEL_REGISTRY[arch](key, **hparams)
+  canonical = hparams.pop("canonical", False)
+  if not isinstance(canonical, bool):
+    raise TypeError(f"canonical must be a bool, got {canonical!r}")
+  if not canonical:
+    return MODEL_REGISTRY[arch](key, **hparams)
+  if "in_channels" in hparams:
+    raise ValueError("canonical fixes in_channels; do not pass both")
+  inner = MODEL_REGISTRY[arch](key, in_channels=CANONICAL_CHANNELS, **hparams)
+  return CanonicalPolicy(inner)
 
 
 def model_hparams(arch: str) -> dict[str, inspect.Parameter]:
@@ -99,6 +123,7 @@ class ResNetStem(eqx.Module):
   Args:
     n_blocks: Number of residual blocks.
     channels: Channel width for all conv layers (must be divisible by 8).
+    in_channels: Channels of the input observation.
     keys: Pre-split PRNG keys (needs 2*n_blocks + 1).
     attn_res: When True, replaces standard residual connections with Attention
       Residuals (Kimi Team, 2025): each block's input is a learned softmax-
@@ -123,12 +148,13 @@ class ResNetStem(eqx.Module):
     *,
     channels: int = 64,
     attn_res: bool = False,
+    in_channels: int = OBS_CHANNELS,
   ) -> None:
     self.n_blocks = n_blocks
     self.channels = channels
     self.attn_res = attn_res
 
-    self.stem = eqx.nn.Conv2d(10, channels, 3, padding=1, key=keys[0])
+    self.stem = eqx.nn.Conv2d(in_channels, channels, 3, padding=1, key=keys[0])
     self.stem_norm = eqx.nn.GroupNorm(8, channels)
 
     self.res_conv1 = []
@@ -168,7 +194,7 @@ class ResNetStem(eqx.Module):
     weights = jax.nn.softmax(logits, axis=0)  # (L, H, W)
     return jnp.einsum("l h w, l d h w -> d h w", weights, v_stack)
 
-  def __call__(self, x: Float[Array, "10 H W"]) -> Float[Array, "C H W"]:
+  def __call__(self, x: Float[Array, "C_in H W"]) -> Float[Array, "C H W"]:
     x = jax.nn.gelu(self.stem_norm(self.stem(x)))
 
     if not self.attn_res:
@@ -216,7 +242,7 @@ class MazeCNN(eqx.Module):
   """Grid-size-agnostic CNN for action prediction.
 
   Architecture:
-    Conv2d(10->32, 3x3) -> GroupNorm(8) -> GELU
+    Conv2d(in_channels->32, 3x3) -> GroupNorm(8) -> GELU
     Conv2d(32->64, 3x3) -> GroupNorm(8) -> GELU
     Conv2d(64->128, 3x3) -> GroupNorm(8) -> GELU
     Conv2d(128->128, 3x3) -> GroupNorm(8) -> GELU
@@ -236,9 +262,9 @@ class MazeCNN(eqx.Module):
   norm4: eqx.nn.GroupNorm
   head: eqx.nn.Linear
 
-  def __init__(self, key: PRNGKeyArray) -> None:
+  def __init__(self, key: PRNGKeyArray, *, in_channels: int = OBS_CHANNELS) -> None:
     k1, k2, k3, k4, k5 = jax.random.split(key, 5)
-    self.conv1 = eqx.nn.Conv2d(10, 32, 3, padding=1, key=k1)
+    self.conv1 = eqx.nn.Conv2d(in_channels, 32, 3, padding=1, key=k1)
     self.norm1 = eqx.nn.GroupNorm(8, 32)
     self.conv2 = eqx.nn.Conv2d(32, 64, 3, padding=1, key=k2)
     self.norm2 = eqx.nn.GroupNorm(8, 64)
@@ -248,7 +274,7 @@ class MazeCNN(eqx.Module):
     self.norm4 = eqx.nn.GroupNorm(8, 128)
     self.head = eqx.nn.Linear(128, 5, key=k5)
 
-  def __call__(self, x: Float[Array, "10 H W"]) -> Float[Array, "5"]:
+  def __call__(self, x: Float[Array, "C_in H W"]) -> Float[Array, "5"]:
     x = jax.nn.gelu(self.norm1(self.conv1(x)))
     x = jax.nn.gelu(self.norm2(self.conv2(x)))
     x = jax.nn.gelu(self.norm3(self.conv3(x)))
@@ -263,7 +289,7 @@ class MazeResNet(eqx.Module):
   """Deeper residual CNN. Same I/O contract as MazeCNN.
 
   Architecture:
-    Conv2d(10->64, 3x3) -> GroupNorm -> GELU
+    Conv2d(in_channels->64, 3x3) -> GroupNorm -> GELU
     4x ResBlock(64->64): Conv->GN->GELU->Conv->GN + skip -> GELU
     Conv2d(64->128, 3x3) -> GroupNorm -> GELU
     GlobalAvgPool -> Linear(128->5)
@@ -276,16 +302,16 @@ class MazeResNet(eqx.Module):
   proj_norm: eqx.nn.GroupNorm
   head: eqx.nn.Linear
 
-  def __init__(self, key: PRNGKeyArray) -> None:
+  def __init__(self, key: PRNGKeyArray, *, in_channels: int = OBS_CHANNELS) -> None:
     n_blocks = 4
     keys = jax.random.split(key, 2 * n_blocks + 3)
 
-    self.body = ResNetStem(n_blocks, keys)
+    self.body = ResNetStem(n_blocks, keys, in_channels=in_channels)
     self.proj = eqx.nn.Conv2d(64, 128, 3, padding=1, key=keys[-2])
     self.proj_norm = eqx.nn.GroupNorm(8, 128)
     self.head = eqx.nn.Linear(128, 5, key=keys[-1])
 
-  def __call__(self, x: Float[Array, "10 H W"]) -> Float[Array, "5"]:
+  def __call__(self, x: Float[Array, "C_in H W"]) -> Float[Array, "5"]:
     x = self.body(x)
     x = jax.nn.gelu(self.proj_norm(self.proj(x)))
     x = jnp.mean(x, axis=(1, 2))
@@ -329,6 +355,7 @@ class MazeResNetAttn(eqx.Module):
     *,
     width: int = 2,
     attn_res: bool = False,
+    in_channels: int = OBS_CHANNELS,
   ) -> None:
     res_ch = 32 * width
     n_res_blocks = 2 * width
@@ -343,7 +370,9 @@ class MazeResNetAttn(eqx.Module):
     keys = jax.random.split(key, n_keys)
 
     # ResNet stem (optionally with Attention Residuals)
-    self.body = ResNetStem(n_res_blocks, keys, channels=res_ch, attn_res=attn_res)
+    self.body = ResNetStem(
+      n_res_blocks, keys, channels=res_ch, attn_res=attn_res, in_channels=in_channels
+    )
     ki = 2 * n_res_blocks + 1
 
     # 1x1 projection to attention dimension
@@ -401,7 +430,7 @@ class MazeResNetAttn(eqx.Module):
     out_val = out_val.transpose(1, 0, 2).reshape(seq_len, self.d_model)
     return jax.vmap(out)(out_val)
 
-  def __call__(self, x: Float[Array, "10 H W"]) -> Float[Array, "5"]:
+  def __call__(self, x: Float[Array, "C_in H W"]) -> Float[Array, "5"]:
     # ResNet stem: local feature extraction
     x = self.body(x)
 
@@ -431,3 +460,51 @@ class MazeResNetAttn(eqx.Module):
     # Global average pool over tokens: (S, D) -> (D,)
     x = jnp.mean(x, axis=0)
     return self.head(x)
+
+
+# --- Canonical wrapper ---
+
+
+class CanonicalPolicy(eqx.Module):
+  """A network that only ever sees `flip=False` levels.
+
+  An enemy of a `flip=False` level tries its vertical move first, one of a
+  `flip=True` level its horizontal move first, and nothing else differs. So a
+  `flip=True` level is a `flip=False` level on the transposed map, (row, col)
+  to (col, row), with north and west exchanged and south and east.
+
+  Called on a 10-channel `observe()` observation, this reads the flag from
+  channel 9. If it is set, the network gets the observation of the transposed
+  level and its logits are put back in the caller's frame; if not, it gets
+  channels 0..8 as they are. Either way the network takes 9 channels and the
+  caller sees logits for the level it asked about.
+
+  A gate is a barrier on the east edge of its cell and has no transpose, so a
+  `flip=True` level with a gate is not handled: its gate channel would be
+  transposed into a gate that means something else. No real level is one, and
+  callers must reject any that is generated.
+  """
+
+  inner: eqx.Module
+
+  def canonical_input(
+    self, obs: Float[Array, "10 Np1 Np1"]
+  ) -> Float[Array, "9 Np1 Np1"]:
+    """The 9 channels the network is given for `obs`.
+
+    Transposed, the horizontal walls are the vertical ones and the reverse.
+    Both sit in the top-left of the same (N+1)x(N+1) frame, so transposing
+    the padded channels also puts the padding where `observe()` has it.
+    """
+    flip = obs[OBS_CHANNELS - 1, 0, 0] > 0.5
+    body = obs[:CANONICAL_CHANNELS]
+    transposed = jnp.concatenate(
+      [obs[1:2], obs[0:1], obs[2:CANONICAL_CHANNELS]]
+    ).swapaxes(1, 2)
+    return jnp.where(flip, transposed, body)
+
+  def __call__(self, obs: Float[Array, "10 Np1 Np1"]) -> Float[Array, "5"]:
+    flip = obs[OBS_CHANNELS - 1, 0, 0] > 0.5
+    # A registered model: Float[Array, "9 H W"] -> Float[Array, "5"]
+    logits: Float[Array, "5"] = self.inner(self.canonical_input(obs))  # type: ignore[call-non-callable]
+    return jnp.where(flip, logits[jnp.array(_TRANSPOSE_ACTIONS)], logits)
