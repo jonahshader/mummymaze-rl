@@ -1,0 +1,30 @@
+You are reviewing a research project as an independent second opinion. Work read-only in this repository clone; you cannot run Python or the solver here, so reason from the code, docs, logs and level files.
+
+Background to read first:
+- CLAUDE.md, docs/IDEAS.md (the goal), docs/CURRICULUM_TRAINING.md (the curriculum loop, its design and every recorded run), src/train/curriculum_loop.py, src/train/ga.py, src/train/train_bc.py, src/train/model.py.
+
+New data from 2026-12-07, a sweep of how many epochs a round gets (1, 2 or 4) at a fixed 32 epochs, all from the same starting checkpoint. It was stopped after seed 0 of each arm and part of one seed-1 run:
+- logs/pacing-sweep/pace-e1-s0.log, pace-e2-s0.log, pace-e4-s0.log (complete), pace-e1-s1.log (interrupted at epoch 23). Progress-bar lines are stripped. Each "Epoch N: round_wp=... val_wp=... train_wp=... val_zero=..." line is one evaluation; "GA levels: median X moves, Y states" and "Timing:" lines are per round; "Gen N:" lines are the GA's fitness per generation.
+- checkpoints/pacing-sweep/<run>/levels/round_*.jsonl: the levels each round's GA returned, one JSON level per line, and curriculum_config.json with the run's settings.
+- IMPORTANT scale note: val_wp in these logs is a mean over 176 validation levels, 8 of which have no solution and always score 0. The docs have since been restated over the 168 solvable levels (multiply a logged val_wp by 176/168).
+
+Measurements made outside the logs, given as data without interpretation:
+- Rated on solvable real levels only: the starting checkpoint wins 0.991 of the training split and 0.810 of the validation split. The sweep's final checkpoints (pace-e1-s0 and pace-e4-s0, after 32 epochs) win 0.998 of training and 0.845 and 0.842 of validation.
+- Real training levels at this grid size: 1,520 solvable; solution length percentiles 10/25/50/75/90 are 6/8/20/31/35 moves; median 108 states.
+- In pace-e1-s0, each round's 64 GA levels were paired with the size targets of their GA runs and rated under that round's checkpoint. Rounds 0, 5, 15, 30: median policy win probability 0.51, 0.50, 0.50, 0.50; correlation between target and achieved solution length 0.88, 0.94, 0.97, 0.98; the 64 targets of that seed have a median solution length of 11 moves (quartiles 6 and 31) and a median of 101 states.
+
+Questions. Answer each separately.
+1. What do these runs show about how validation win probability behaves with more training on this loop, and how strong is that evidence? Give the explanations you consider plausible, what in the data or code supports or contradicts each, and what single measurement would best separate them.
+2. Read how the GA's targets are set and how the loop is supposed to act as a curriculum. Over rounds, what actually changes about the levels the model is trained on, and what does not? If you think something should change over rounds, say what, and why.
+3. The following candidate next steps are listed in alphabetical order, not in any order of preference. Rank them by expected value for the project's goal, say what result you would expect from each, and add anything better that is missing:
+   - Architecture or width change at fixed data
+   - Cap the pool of generated levels by niche (solution length, state count, entities), or by similarity of per-level gradients
+   - Fixed-size epoch sampled from all accumulated generated levels, instead of training on all of them every epoch
+   - Learning curve: behavioural cloning from scratch on a quarter, a half and all of the real training levels
+   - Long run (hundreds of epochs) of the loop as it is, with a real-levels-only control
+   - Prioritised sampling of generated levels by how far the model is from winning them
+   - Redraw or stratify the GA runs' size targets each round
+   - Train on win probability directly (src/train/markov_jax.py) instead of imitation
+4. Is there a bug, a leak between training and validation, or a flaw in the metric or in the comparisons that would change how these results should be read? Look in particular at what the model is trained on versus evaluated on.
+
+For every factual claim you make about the runs or the code, say whether you checked it against a file (name the file and what you looked at) or are inferring it. Say plainly where the evidence is too thin to decide. Be concrete and brief; no general advice about machine learning practice.

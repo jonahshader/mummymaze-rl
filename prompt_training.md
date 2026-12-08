@@ -1,4 +1,4 @@
-# Handoff: the training track (2026-12-07)
+# Handoff: the training track (end of 2026-12-07)
 
 Your role is research lead of the training track (`docs/roles/research.md`; read it first). You work with Jonah directly and settle designs in the chat one fork at a time. Commit to `main` and push as you go.
 
@@ -14,10 +14,14 @@ In Jonah's order (`docs/IDEAS.md`): first a training process and architecture th
 - **It now ends above where it started, which no earlier run did.** Over three seeds of 16 epochs from `epoch050`: 0.843 with all changes, 0.826 for the same steps on real levels only, 0.796 for the loop as it was, against the 0.810 baseline. Replay of real levels is the largest single piece; the new GA adds about 0.011 on top. These are short runs: the direction is established, the size is not.
 - **λ-weighted BC was built and is off**: it lowered validation in every seed.
 - **Runs 1 to 3 all ended below their start** once their checkpoints were rated with unwinnable levels counted (0.55, 0.79, 0.75).
-- **32 epochs gained nothing over 16**, in one seed an arm of a pacing sweep stopped early (`CURRICULUM_TRAINING.md`, *Pacing sweep*). The next experiment is a fixed epoch budget with prioritised sampling (`docs/TODO.md`), ahead of the long run in *Next* below.
+- **32 epochs gained nothing over 16**, in one seed an arm of a pacing sweep stopped early (`CURRICULUM_TRAINING.md`, *Pacing sweep*): validation is level at about 0.84 from epoch 10. The gain over the baseline is real and not sharper logits (rated at lower softmax temperatures).
+- **The model fits and does not generalize**: it wins 0.998 of the solvable real training levels and about 0.845 of the validation ones. Whether the data or the model holds it back is not known; step 3 below is the test.
+- **The loop is not a curriculum yet.** The GA meets its targets, but they do not move: 50% win probability, and one size target per GA run for the whole run. Its levels gather gates, scorpions and traps over the rounds, and each run returns a near-copy of its last level (`docs/scratch_curriculum_review.md`, *Second review*).
+- **The metric is over the 168 validation levels that have a solution**; every number recorded on 2026-12-07 is restated on that scale. The loop's and the script's defaults are now the recommended settings.
+- **Nothing is running.** No code for the plan below has been written.
 - **Speed**: a 16-epoch run at run 2's sizes takes 4 to 8 minutes on the desktop. A round's GA is about 30 s, and an epoch grows from about 2 s to 8 s as levels accumulate (rotations and replay make an epoch about 180,000 states by round 3).
 - **The viewer's Curriculum tab** runs the same loop, with the new settings and a baseline line on its plot. It has been compiled and unit-tested, and Jonah ran run 3 from an earlier version of it; the current version has not been seen on screen.
-- **The suite passes on the desktop** (75 Python tests, 35 Rust tests, 2026-12-07).
+- **The full suite last passed on the desktop early on 2026-12-07** (75 Python tests, 35 Rust tests). Since then only `tests/test_curriculum_loop.py`, `tests/test_ws_curriculum.py` and `tests/test_rust_stubs.py` have been run, and pass.
 
 ## Next (in order)
 
@@ -40,5 +44,5 @@ Agreed with Jonah late on 2026-12-07, after the pacing sweep and Gemini's second
 
 ## Machines
 
-- **Desktop** (`jonah-desktop-ml`, RTX 5090): the only machine with the checkpoints and the wandb run directories (`checkpoints/resnet-attn-width4/`, `checkpoints/curriculum-gs6-run1/`, `-run2/` and `curriculum-gs6-20261207-045433/` for run 3). It also runs other projects' training and test suites, so check and ask before taking the GPU or the cores. Two short curriculum runs fit on the GPU at once; a third process does not (`docs/roles/research.md`, *Short comparisons*).
+- **Desktop** (`jonah-desktop-ml`, RTX 5090): the only machine with the checkpoints and the wandb run directories (`checkpoints/resnet-attn-width4/`, `checkpoints/curriculum-gs6-run1/`, `-run2/`, `curriculum-gs6-20261207-045433/` for run 3, and `checkpoints/pacing-sweep/` with a checkpoint per epoch). `logs/pacing-sweep/` holds the sweep's logs and driver, Gemini's full second review and its prompt, and under `analysis/` the three scripts behind the measurements of 2026-12-07 (run with `PYTHONPATH=.`); none of it is tracked. A run alone reserves 28 GB of the GPU, so the desktop's browser has about 2.5 GB left while one runs. It also runs other projects' training and test suites, so check and ask before taking the GPU or the cores. Two short curriculum runs fit on the GPU at once; a third process does not (`docs/roles/research.md`, *Short comparisons*).
 - **Closet** (RTX 3060): has a clone at `~/repos/mummymaze-rl` with a venv and the mazes, but no checkpoints and no wandb history. It is behind `main` by this session's work and needs a pull, a `uv sync` and a reinstall of the Rust extension.
