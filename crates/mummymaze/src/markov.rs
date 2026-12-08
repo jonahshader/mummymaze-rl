@@ -428,58 +428,40 @@ impl MarkovChain {
     /// `(I-Q)x = b` is linear, scaling `b` by `C` scales `x` by `C`,
     /// so `log10(x) = log10(scaled_x) - log10(C)`.
     ///
-    /// Repeats with increasing scale until no state underflows.
-    ///
-    /// Returns log10 values. States that are truly unreachable from WIN
-    /// (shouldn't exist after trimming) get `f64::NEG_INFINITY`.
+    /// One rescale is all an f64 holds: a win probability of 1 scaled twice
+    /// is 10^400. So this reaches log10(win_prob) of about -500, and a state
+    /// below that gets `f64::NEG_INFINITY`, as does one that cannot win
+    /// under the policy.
     pub fn solve_log_win_probs(&self) -> Result<Vec<f64>> {
-        const LOG10_SCALE_STEP: f64 = 200.0;
+        const LOG10_SCALE: f64 = 200.0;
         const SCALE_FACTOR: f64 = 1e200;
-        const MAX_RESCALES: usize = 10; // supports log10(win_prob) down to ~-2000
 
-        let mut log10_offset = 0.0f64;
-        let mut scaled_win_absorb = self.win_absorb.clone();
+        let to_log10 = |x: &[f64], log10_offset: f64| -> Vec<f64> {
+            x.iter()
+                .map(|&v| {
+                    if v > 0.0 {
+                        v.log10() - log10_offset
+                    } else {
+                        f64::NEG_INFINITY
+                    }
+                })
+                .collect()
+        };
 
-        for _ in 0..=MAX_RESCALES {
-            let x = self.solve_with_rhs(&scaled_win_absorb)?;
+        let x = self.solve_with_rhs(&self.win_absorb)?;
 
-            // Check if any winnable state underflowed to zero.
-            let has_underflow = x.iter().enumerate().any(|(i, &v)| {
-                !self.trapped[i] && v == 0.0 && self.has_path_to_win(i)
-            });
-
-            if !has_underflow {
-                return Ok(x
-                    .iter()
-                    .map(|&v| {
-                        if v > 0.0 {
-                            v.log10() - log10_offset
-                        } else {
-                            f64::NEG_INFINITY
-                        }
-                    })
-                    .collect());
-            }
-
-            // Scale up RHS for next attempt.
-            for v in &mut scaled_win_absorb {
-                *v *= SCALE_FACTOR;
-            }
-            log10_offset += LOG10_SCALE_STEP;
+        // Check if any winnable state underflowed to zero.
+        let has_underflow = x.iter().enumerate().any(|(i, &v)| {
+            !self.trapped[i] && v == 0.0 && self.has_path_to_win(i)
+        });
+        if !has_underflow {
+            return Ok(to_log10(&x, 0.0));
         }
 
-        // Exhausted rescales — return best effort.
+        let scaled_win_absorb: Vec<f64> =
+            self.win_absorb.iter().map(|&v| v * SCALE_FACTOR).collect();
         let x = self.solve_with_rhs(&scaled_win_absorb)?;
-        Ok(x
-            .iter()
-            .map(|&v| {
-                if v > 0.0 {
-                    v.log10() - log10_offset
-                } else {
-                    f64::NEG_INFINITY
-                }
-            })
-            .collect())
+        Ok(to_log10(&x, LOG10_SCALE))
     }
 
     /// Solve for the start state's win probability using the log-space solver.
@@ -589,7 +571,10 @@ impl MarkovChain {
         Ok(x)
     }
 
-    /// Check if state i has any path to a state with win_absorb > 0 (BFS through Q).
+    /// Check if state i has any path of positive probability to a state with
+    /// win_absorb > 0 (BFS through Q). A transition the policy gives exactly 0
+    /// is no path: a state that cannot win under the policy has x = 0 exactly,
+    /// which is not underflow.
     fn has_path_to_win(&self, start: usize) -> bool {
         if self.win_absorb[start] > 0.0 {
             return true;
@@ -600,7 +585,10 @@ impl MarkovChain {
         let mut queue = std::collections::VecDeque::new();
         queue.push_back(start);
         while let Some(cur) = queue.pop_front() {
-            for &(j, _) in &self.q_rows[cur] {
+            for &(j, qij) in &self.q_rows[cur] {
+                if qij <= 0.0 {
+                    continue;
+                }
                 if self.win_absorb[j] > 0.0 {
                     return true;
                 }
