@@ -16,8 +16,12 @@ from src.train.curriculum_loop import (
   curriculum_loop,
   epoch_train_mask,
   ga_size_targets,
+  level_distance,
+  level_vector,
+  pick_returns,
 )
 from src.train.dataset import load_bc_dataset, real_levels
+from src.train.ga import Individual
 from src.train.lambda_weights import LevelLambdas, uniform_where_unsolved
 
 TINY = dict(
@@ -344,6 +348,108 @@ def test_epoch_budget_in_the_loop(tmp_path: Path) -> None:
     assert ev["n_total_states"] > 200
     assert ev["n_epoch_ga_states"] == ev["n_epoch_real_states"] == 200
     assert ev["n_epoch_states"] == 400
+
+
+def _edit(level: mummymaze_rust.Level, **changes: object) -> mummymaze_rust.Level:
+  """`level` with some fields of its dict replaced; `h_wall` toggles one
+  horizontal wall segment by index."""
+  d = level.to_dict()
+  if "h_wall" in changes:
+    i = changes.pop("h_wall")
+    d["h_walls"] = [w != (j == i) for j, w in enumerate(d["h_walls"])]
+  return mummymaze_rust.Level.from_dict(d | changes)  # type: ignore[arg-type]
+
+
+def _ind(level: mummymaze_rust.Level, fitness: float) -> Individual:
+  return Individual(level, 10, 100, 0.5, -0.3, -0.3, fitness)
+
+
+def test_level_distance() -> None:
+  """0 for the same level, symmetric, and one per wall segment or entity
+  that differs."""
+  a, b = mummymaze_rust.generate_random_solvable(2, grid_size=6, seed=5)
+  assert level_distance(a, a) == 0
+  assert level_distance(a, b) == level_distance(b, a) > 0
+  # An interior segment of the second row of horizontal walls
+  one_wall = _edit(a, h_wall=8)
+  assert level_distance(a, one_wall) == 1
+  row, col = a.to_dict()["player"]
+  moved = _edit(one_wall, player=(row, (col + 1) % 6))
+  assert level_distance(a, moved) == level_distance(moved, a) == 2
+
+
+def test_a_run_cannot_return_a_near_copy() -> None:
+  """A run whose population is a cluster of small edits of the level it
+  returned cannot return a second one, while another run can return its
+  level; with no minimum the cluster's best is returned."""
+  base, other = mummymaze_rust.generate_random_solvable(2, grid_size=6, seed=7)
+  cluster = [_ind(_edit(base, h_wall=i), fitness=-float(i)) for i in range(7, 12)]
+
+  def pick(min_distance: int) -> tuple[list[Individual | None], list[int]]:
+    returned = [[level_vector(base)], []]
+    return pick_returns(
+      [cluster, [_ind(other, 0.0)]], returned, {base.fingerprint()}, min_distance
+    )
+
+  picks, distances = pick(8)
+  assert picks[0] is None
+  assert picks[1] is not None and picks[1].level.fingerprint() == other.fingerprint()
+  assert distances == []  # the second run had returned nothing before
+  picks, distances = pick(0)
+  assert picks[0] is cluster[0]
+  assert distances == [1]
+
+
+def test_no_minimum_distance_is_the_old_selection() -> None:
+  """With a minimum of 0 every run returns its best level whose fingerprint
+  no run has returned, round after round, as before the minimum existed."""
+  rng = np.random.default_rng(0)
+  pool = mummymaze_rust.generate_random_solvable(40, grid_size=6, seed=11)
+  returned: list[list[np.ndarray]] = [[], [], []]
+  used: set[int] = set()
+  old_used: set[int] = set()
+  for _ in range(5):
+    populations = [
+      [_ind(pool[i], float(rng.normal())) for i in rng.choice(40, size=8)]
+      for _ in range(3)
+    ]
+    picks, _ = pick_returns(populations, returned, used, 0)
+    for population, got in zip(populations, picks):
+      expected = None
+      for ind in sorted(population, key=lambda x: x.fitness, reverse=True):
+        if ind.level.fingerprint() not in old_used:
+          old_used.add(ind.level.fingerprint())
+          expected = ind
+          break
+      assert got is expected
+  assert used == old_used
+
+
+def test_runs_with_no_distant_level_return_nothing(tmp_path: Path) -> None:
+  """Round 0's runs have returned nothing before, so each returns a level;
+  with a minimum no level can meet, round 1's return none, and round 2 then
+  has no levels of its own and runs to its epoch cap."""
+  events = _run(
+    tmp_path,
+    overrides={
+      "n_rounds": 3,
+      "max_epochs_per_round": 1,
+      "ga_min_return_distance": 1000,
+    },
+  )
+  ends = [e for e in events if e["type"] == "round_end"]
+  assert [e["n_runs_returned"] for e in ends] == [3, 0, None]
+  assert [e["return_distance_median"] for e in ends] == [None, None, None]
+  assert len(ends[1]["levels"]) == 0 and ends[1]["levels_path"] is None
+  starts = [e for e in events if e["type"] == "round_start"]
+  assert [(s["n_round_levels"], s["n_holdout"]) for s in starts] == [
+    (12, 3),
+    (3, 1),
+    (0, 0),
+  ]
+  # Round 1's held-out level joined training when round 1 ended.
+  assert starts[2]["n_total_states"] > starts[1]["n_total_states"]
+  assert events[-1] == {"type": "done", "stopped": False, "rounds_completed": 3}
 
 
 def test_lambda_weighting_run(tmp_path: Path) -> None:

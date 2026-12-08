@@ -43,7 +43,11 @@ Events passed to `on_event` (plain JSON-serializable dicts, keyed by "type"):
   round_end       round, levels (the GA levels made at this round's end, empty
                   on the last round), levels_path (str | None), timings
                   ({section: seconds} for this round), threshold_reached,
-                  epochs_in_round, ga_stats
+                  epochs_in_round, ga_stats, n_runs_returned (how many GA
+                  runs returned a level), return_distance_median (median
+                  `level_distance` of a returned level from its run's
+                  nearest earlier one, None when no run had one); the last
+                  two are None on the last round
   done            stopped (bool), rounds_completed
 
 `ga_stats` is None or {bfs_moves_median, n_states_median}: the solution
@@ -62,6 +66,7 @@ import mummymaze_rust
 import numpy as np
 import optax
 
+from src.env.types import MAX_TRAPS
 from src.train.augment import augment_dataset, dihedral_variants
 from src.train.dataset import BCDataset, real_levels, solvable
 from src.train.ga import (
@@ -103,6 +108,7 @@ def curriculum_loop(
   ga_structure_weight: float = 1.0,
   ga_stratified_targets: bool = True,
   ga_carry_over: bool = True,
+  ga_min_return_distance: int = 8,
   holdout_frac: float = 0.25,
   real_replay_ratio: float = 1.0,
   epoch_ga_states: int | None = 100_000,
@@ -147,6 +153,11 @@ def curriculum_loop(
     ga_carry_over  Each GA run continues from its population of the round
       before, with `n_random_levels` fresh random levels dealt in. False
       starts every round from the random levels alone.
+    ga_min_return_distance  With `ga_carry_over`, a run returns its best
+      level that is at least this far (`level_distance`) from every level
+      it returned before. A run with none returns nothing that round and
+      starts the next from the fresh random levels alone. 0 lets a run
+      return a small edit of its last level, as before.
     holdout_frac  Share of each round's levels kept out of training until
       the next round; the threshold is checked on them. 0 checks it on the
       levels just trained on.
@@ -199,6 +210,7 @@ def curriculum_loop(
     "ga_structure_weight": ga_structure_weight,
     "ga_stratified_targets": ga_stratified_targets,
     "ga_carry_over": ga_carry_over,
+    "ga_min_return_distance": ga_min_return_distance,
     "holdout_frac": holdout_frac,
     "real_replay_ratio": real_replay_ratio,
     "epoch_ga_states": epoch_ga_states,
@@ -383,13 +395,18 @@ def curriculum_loop(
         for bfs, n_st in targets
       ]
     carried: list[list[mummymaze_rust.Level]] | None = None
+    # The fingerprints of every level returned so far, and each run's
+    # returned levels as `level_vector`s
     used: set[int] = set()
+    returned: list[list[np.ndarray]] = [[] for _ in range(n_ga_runs)]
 
     def run_ga(
       round_idx: int | None,
       on_generation: Callable[[MultiGAGenerationResult], None],
-    ) -> list[Individual]:
-      """One multi-GA: the levels it returns, one per run, none seen before."""
+    ) -> tuple[list[Individual], list[int]]:
+      """One multi-GA: the levels it returns, at most one per run and none
+      seen before, and each returned level's distance from the nearest level
+      its run returned before (for the runs that had returned one)."""
       nonlocal carried
       random_seed, ga_seed = round_seeds(seed, round_idx)
       seed_levels = mummymaze_rust.generate_random_solvable(
@@ -414,19 +431,18 @@ def curriculum_loop(
       # An interrupted GA's levels are not the round's levels: discard them.
       check_stop()
       if not ga_carry_over:
-        return result.best_per_run
+        return result.best_per_run, []
       carried = [[ind.level for ind in pop] for pop in result.populations]
-      # A run that carries over can return a level it returned before: take
-      # each run's best level that has not been used yet.
-      picked: list[Individual] = []
-      for population in result.populations:
-        for ind in sorted(population, key=lambda x: x.fitness, reverse=True):
-          fingerprint = ind.level.fingerprint()
-          if fingerprint not in used:
-            used.add(fingerprint)
-            picked.append(ind)
-            break
-      return picked
+      # A run that carries over can return a level it returned before, or a
+      # small edit of one: take each run's best level that qualifies.
+      picks, distances = pick_returns(
+        result.populations, returned, used, ga_min_return_distance
+      )
+      if ga_min_return_distance > 0:
+        # A run with no level far enough from its earlier ones holds a
+        # cluster around them: it starts the next round from random levels.
+        carried = [c if p is not None else [] for c, p in zip(carried, picks)]
+      return [p for p in picks if p is not None], distances
 
     def split_holdout(
       levels: list[mummymaze_rust.Level],
@@ -447,7 +463,7 @@ def curriculum_loop(
     if checkpoint is not None:
       # Warm model — go straight to GA for initial level generation
       print("\nResuming from checkpoint — running multi-GA for initial levels...")
-      individuals = run_ga(None, ga_generation_fn(None))
+      individuals, _ = run_ga(None, ga_generation_fn(None))
       initial_levels = [ind.level for ind in individuals]
       initial_stats = _ga_stats(individuals)
       print(f"  Multi-GA: {len(initial_levels)} levels")
@@ -635,6 +651,8 @@ def curriculum_loop(
             threshold_reached,
             epochs_in_round,
             None,
+            None,
+            None,
           )
         )
         rounds_completed += 1
@@ -660,30 +678,34 @@ def curriculum_loop(
 
       # Fresh random levels for the GA each round
       with timer("ga"):
-        individuals = run_ga(round_idx, _on_gen)
+        individuals, distances = run_ga(round_idx, _on_gen)
 
       round_levels = [ind.level for ind in individuals]
       ga_stats = _ga_stats(individuals)
-      print(f"  Multi-GA: {len(round_levels)} levels (1 best per run)")
+      distance_median = float(np.median(distances)) if distances else None
+      print(
+        f"  Multi-GA: {len(round_levels)} levels from {n_ga_runs} runs, "
+        f"median distance from a run's nearest earlier level {distance_median}"
+      )
       if ga_stats is not None:
         print(
           f"  GA levels: median {ga_stats['bfs_moves_median']:.0f} moves, "
           f"{ga_stats['n_states_median']:.0f} states"
         )
 
-      round_path: Path | None = None
-      if round_levels:
-        # The levels held out this round are trained on from now on
-        joining = held_levels
-        train_levels, held_levels = split_holdout(round_levels)
-        with timer("augment"):
-          add_levels(joining + train_levels)
-        print(f"  Dataset after augment: {n_ga_states()} train states (gs={grid_size})")
+      # The levels held out this round are trained on from now on. A GA
+      # whose runs all returned nothing leaves the next round no levels.
+      joining = held_levels
+      train_levels, held_levels = split_holdout(round_levels)
+      with timer("augment"):
+        add_levels(joining + train_levels)
+      print(f"  Dataset after augment: {n_ga_states()} train states (gs={grid_size})")
 
-        if levels_dir:
-          round_path = levels_dir / f"round_{round_idx:03d}.jsonl"
-          _save_levels_jsonl(round_path, round_levels)
-          print(f"  Saved {len(round_levels)} levels to {round_path}")
+      round_path: Path | None = None
+      if round_levels and levels_dir:
+        round_path = levels_dir / f"round_{round_idx:03d}.jsonl"
+        _save_levels_jsonl(round_path, round_levels)
+        print(f"  Saved {len(round_levels)} levels to {round_path}")
 
       # Log per-round timing
       round_times = timer.round_times()
@@ -694,6 +716,9 @@ def curriculum_loop(
         round_log = {f"timing/{k}": v for k, v in round_times.items()}
         if ga_stats is not None:
           round_log |= {f"curriculum/ga_{k}": v for k, v in ga_stats.items()}
+        round_log["curriculum/ga_n_runs_returned"] = float(len(round_levels))
+        if distance_median is not None:
+          round_log["curriculum/ga_return_distance_median"] = distance_median
         session.log_fn(state.global_step, round_log)
       emit(
         _round_end_event(
@@ -704,6 +729,8 @@ def curriculum_loop(
           threshold_reached,
           epochs_in_round,
           ga_stats,
+          len(round_levels),
+          distance_median,
         )
       )
       rounds_completed += 1
@@ -717,6 +744,67 @@ def curriculum_loop(
   print(f"\n{timer.summary()}")
   print("\nCurriculum training complete.")
   emit({"type": "done", "stopped": stopped, "rounds_completed": rounds_completed})
+
+
+def level_vector(level: mummymaze_rust.Level) -> np.ndarray:
+  """A level as one entry per wall segment (`h_walls` then `v_walls`, the
+  border included) and one per entity: the cell of the player, each mummy,
+  the scorpion, the gate and the key (-1 when absent), of each trap slot
+  (the traps sorted, padded with -1), the exit (side and position), and
+  `flip`. `level_distance` counts the entries that differ."""
+  d = level.to_dict()
+  n = d["grid_size"]
+
+  def cell(p: tuple[int, int] | None) -> int:
+    return -1 if p is None else p[0] * n + p[1]
+
+  traps = sorted(cell(t) for t in d["traps"]) + [-1] * (MAX_TRAPS - len(d["traps"]))
+  entities = [cell(d[k]) for k in ("player", "mummy1", "mummy2", "scorpion")]
+  entities += [cell(d["gate"]), cell(d["key"]), *traps]
+  entities += ["NSEW".index(d["exit_side"]) * n + d["exit_pos"], int(d["flip"])]
+  return np.array(d["h_walls"] + d["v_walls"] + entities, dtype=np.int32)
+
+
+def level_distance(a: mummymaze_rust.Level, b: mummymaze_rust.Level) -> int:
+  """How many wall segments and entity positions of two levels of one grid
+  size differ (`level_vector`): 0 for the same level, 1 for one wall added or
+  removed or one entity moved."""
+  return int((level_vector(a) != level_vector(b)).sum())
+
+
+def pick_returns(
+  populations: list[list[Individual]],
+  returned: list[list[np.ndarray]],
+  used: set[int],
+  min_distance: int,
+) -> tuple[list[Individual | None], list[int]]:
+  """Each run's best level that may be returned, or None where none may.
+
+  A level may be returned if no run has returned it before (its fingerprint
+  is not in `used`) and it is at least `min_distance` from every level its
+  own run has returned (`returned[run]`, as `level_vector`s). Records each
+  pick in `used` and `returned`. Also gives each pick's distance from its
+  run's nearest earlier level, for the runs that had one.
+  """
+  picks: list[Individual | None] = []
+  distances: list[int] = []
+  for population, earlier in zip(populations, returned):
+    pick = None
+    for ind in sorted(population, key=lambda x: x.fitness, reverse=True):
+      if ind.level.fingerprint() in used:
+        continue
+      vec = level_vector(ind.level)
+      nearest = int((np.stack(earlier) != vec).sum(axis=1).min()) if earlier else None
+      if nearest is not None and nearest < min_distance:
+        continue
+      used.add(ind.level.fingerprint())
+      earlier.append(vec)
+      if nearest is not None:
+        distances.append(nearest)
+      pick = ind
+      break
+    picks.append(pick)
+  return picks, distances
 
 
 def ga_size_targets(
@@ -817,6 +905,8 @@ def _round_end_event(
   threshold_reached: bool,
   epochs_in_round: int,
   ga_stats: dict[str, float] | None,
+  n_runs_returned: int | None,
+  return_distance_median: float | None,
 ) -> dict:
   """The `round_end` event: the levels made at the round's end, and its timings."""
   return {
@@ -828,4 +918,6 @@ def _round_end_event(
     "threshold_reached": threshold_reached,
     "epochs_in_round": epochs_in_round,
     "ga_stats": ga_stats,
+    "n_runs_returned": n_runs_returned,
+    "return_distance_median": return_distance_median,
   }

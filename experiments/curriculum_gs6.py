@@ -55,6 +55,14 @@ def main() -> None:
     help="Start every round's GA from random levels alone",
   )
   parser.add_argument(
+    "--ga-min-return-distance",
+    type=int,
+    default=8,
+    help="Wall segments and entity positions by which a GA run's returned "
+    "level must differ from every level it returned before; a run with none "
+    "returns nothing and restarts from random levels. 0 for no minimum",
+  )
+  parser.add_argument(
     "--holdout-frac",
     type=float,
     default=0.25,
@@ -120,6 +128,7 @@ def main() -> None:
     ga_structure_weight=args.ga_structure_weight,
     ga_stratified_targets=not args.no_ga_stratified_targets,
     ga_carry_over=not args.no_ga_carry_over,
+    ga_min_return_distance=args.ga_min_return_distance,
     holdout_frac=args.holdout_frac,
     real_replay_ratio=args.real_replay_ratio,
     epoch_ga_states=args.epoch_ga_states,
