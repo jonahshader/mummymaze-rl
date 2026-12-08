@@ -110,6 +110,38 @@ Mean policy win probability over the validation split's levels that BFS can solv
 
 Over the 519 levels of the three sizes it is 0.662, which is the "about 65%" this doc used to give for BC without saying what it was over. The checkpoint was trained on all three sizes, and plays the smallest best. One run on the GPU; a win probability is good to about two decimal places (*Decisions & dead ends*, 2026-12-06).
 
+### BC from scratch on canonical input: learning curve on gs=6 (2026-12-08, commits `be3217a` to `779f965`, desktop)
+
+Whether validation is held back by the data: a canonical `resnet-attn` (width 4) trained by BC from scratch on gs=6 levels only, on a quarter, a half and all of the training levels, two seeds. The driver is `logs/bc-canonical/run.sh` (and `rerun.sh`), which holds the launch lines; one run is
+
+```
+uv run python -m src.train config/bc_default.py --arch=resnet-attn \
+  --hparams="{'attn_res': True, 'width': 4}" --lr=0.002 --batch_size=1024 \
+  --dihedral_augment=true --wandb_project=mummymaze --grid_sizes=[6] \
+  --train_fraction=<1.0|0.5|0.25> --epochs=<100|200|400> --seed=<s> --subset_seed=<s> \
+  --run_id=<name> --checkpoint_dir=checkpoints/bc-canonical/<name> \
+  --metrics_path=logs/bc-canonical/<name>.level_metrics.json
+```
+
+The arms differ in the fraction of training levels, and in epochs so that every arm takes the same number of gradient steps (56,000 to 58,400; the warmup-cosine schedule spans them). A seed's quarter is inside its half. Mean win probability over the 168 solvable gs=6 validation levels, mean of the last 4 epochs, by `experiments/rate_checkpoint.py` on the CPU; train is the last epoch over all 1,520 solvable gs=6 training levels, whichever of them the run trained on:
+
+| Run | Training levels | Epochs | Seed | wandb | Val | Train (all 1,520) |
+|---|---|---|---|---|---|---|
+| `gs6-f025-s0` | 397 | 400 | 0 | `o5ki49bb` | 0.457 | 0.633 |
+| `gs6-f025-s1` | 397 | 400 | 1 | `l8mze9lm` | 0.444 | 0.652 |
+| `gs6-f050-s0` | 794 | 200 | 0 | `oh7uem39` | 0.607 | 0.818 |
+| `gs6-f050-s1` | 794 | 200 | 1 | `ueadzml2` | 0.576 | 0.796 |
+| `gs6-f100-s0` | 1,588 | 100 | 0 | `3awvp89r` | 0.707 | 0.999 |
+| `gs6-f100-s1` | 1,588 | 100 | 1 | `lmvfx1bj` | 0.688 | 1.000 |
+
+- **Validation rises steeply with data and has not levelled off**: 0.451, 0.591 and 0.697 for a quarter, a half and all, so +0.14 and +0.11 for each doubling. The seeds of an arm are 0.013 to 0.031 apart and the arms do not overlap. Two seeds, one architecture, one grid size.
+- **More steps on the same data do nothing.** `gs6-f100-s0` reads 0.661, 0.669, 0.701, 0.694 and 0.708 at epochs 10, 25, 50, 75 and 100; `gs6-f050-s0` 0.608, 0.598 and 0.607 at 50, 100 and 200; `gs6-f025-s0` 0.441, 0.444 and 0.457 at 100, 200 and 400. Each model wins the levels it trained on and no more of the others as it trains on.
+- **gs=6 alone is far below the all-sizes checkpoint**: 0.697 against `epoch050`'s 0.814 on the same levels. The two differ in the canonical input and in the levels of grid sizes 8 and 10, about 18 times the states; the all-sizes canonical run below separates them.
+- Seeds from scratch differ by more than fine-tuning seeds did (about 0.02 against 0.01), part of it the draw of the subset.
+- Two runs shared the GPU, at about 15 GB each. `gs6-f050-s1` ran out of GPU memory two minutes after its first start (wandb `kk652vtj`), in the seconds after the run before it in its lane had exited, and was run again at the end; the cause was not found. `gs6-f100-s0` started from `be3217a`, `gs6-f100-s1` from `ee45a87`, the first halves and `gs6-f025-s1` from `f5df34d`, and `gs6-f025-s0` and the second `gs6-f050-s1` from `779f965`; the four commits differ in the driver scripts and two docs.
+
+**The all-sizes run**, `all-s0` (wandb `5u9tq9ub`, commit `779f965`): the same command without the three data flags, `--epochs=50 --seed=0`, as `epoch050` was trained but canonical and on four symmetries a level, so 467,700 steps where that run had 646,900. Started 2026-12-08 08:56 alone on the GPU, about 17 minutes an epoch. Its first start, beside a gs=6 run, ran out of GPU memory in its first epoch (wandb `eirv77nv`). Not finished when this was written; its numbers go here.
+
 ### Run 1 (2026-03-28, commit `1a32e9d`, wandb `904u46d5`): the curriculum outpaced the model
 
 ```
@@ -257,3 +289,4 @@ Validation win probability counting unwinnable levels, against the 0.810 baselin
 - 2026-12-08: An epoch draws a fixed budget of 100,000 GA training states from the pool, with replay sized to the draw (`epoch_ga_states`). Every epoch had trained on the whole pool, so epochs grew every round (to 622,000 GA states and a 38 s epoch by round 32 of `pace-e1-s0`) and replay fell below half once the pool passed the 147,908 real training states. 100,000 is a choice open to revision: it is the smallest round number above the pool of the 16-epoch comparison's last round (87,808 GA states in `pace-e4-s0`, which has its settings, for an epoch of 175,616 states with replay), so that comparison's sizes are unchanged, and it is under the real states, so replay stays at half. Prioritising within the budget is a separate step (`TODO.md`).
 - 2026-12-08: The GA runs' size targets are drawn one from each of N equal-count strata of the real training levels' solution lengths (`ga_stratified_targets`). Independent draws let the seed decide the run's make-up: the real lengths are two-humped (quartiles 8 and 31, median 20) and the 64 targets of seeds 0, 1 and 2 had medians of 11, 18 and 21.5. Stratified, seeds 0 to 4 have medians of 19.5 to 21 and quartiles within a move of the real ones. Ties in length are cut by state count, so a stratum is a stretch of sizes and not a set of equal lengths split at random. Whether a run's target should be redrawn or rise over rounds is a separate question (`TODO.md`).
 - 2026-12-08: A GA run returns only a level at least 8 from every level it returned before, counting wall segments and entity positions that differ (`ga_min_return_distance`), and a run with none returns nothing and restarts from random levels the next round. Carrying populations over, each round returned a small edit of the run's last level: in `pace-e1-s0`, by this distance, a returned level was a median of 4 from its run's nearest earlier one (90th percentile 7, 2% at 10 or more), against a median of 38 between two runs' levels of one round (10th percentile 33). 8 is a choice open to revision: the smallest value that rules out 90% of those edits, and a fifth of the distance between runs. Restarting was chosen over returning nothing and carrying on, because the GA's fitness does not see the distance, so a carried cluster would most likely fail again the next round. Not measured on the GPU: how many runs return a level each round under it, and whether restarted runs still meet their size targets.
+- 2026-12-08: The learning curve's arms are matched on gradient steps, not epochs (100, 200 and 400 epochs for all, a half and a quarter of the levels). At equal epochs the small arms would take fewer steps, and an arm short of training reads as "more data helps" whatever the truth.
