@@ -16,7 +16,13 @@ from src.train.callbacks import (
 )
 from src.train.checkpoint import load_checkpoint
 from src.train.config import TrainComponents, TrainConfig, TrainState
-from src.train.dataset import BCDataset, epoch_batches, load_bc_dataset
+from src.train.dataset import (
+  BCDataset,
+  epoch_batches,
+  load_bc_dataset,
+  restrict_grid_sizes,
+  subset_train_levels,
+)
 from src.train.model import DEFAULT_ARCH, make_model, with_canonical
 from src.train.optim import count_params, make_optimizer
 from src.train.reporter import FileReporter, MetricsReporter
@@ -72,6 +78,10 @@ def setup_training(
   batch_size: int = 1024,
   lr: float = 3e-4,
   seed: int = 0,
+  # Data: which grid sizes, and how much of their training levels
+  grid_sizes: list[int] | None = None,
+  train_fraction: float = 1.0,
+  subset_seed: int = 0,
   # Data augmentation
   augment_levels: Path | None = None,
   dihedral_augment: bool = False,
@@ -95,6 +105,13 @@ def setup_training(
   """Set up a training run: load data, init model, create optimizer, build callbacks.
 
   Returns a TrainingSession ready for session.run() or manual train_epochs() calls.
+
+  `grid_sizes` keeps only those grid sizes' datasets (None keeps all), with
+  the train/val split they have when all are loaded. `train_fraction` and
+  `subset_seed` then keep a seeded share of each one's training levels
+  (`subset_train_levels`), before any augmentation: a dropped level's
+  dihedral variants are not trained on either. The step count and the
+  learning-rate schedule are those of the dataset that is left.
   """
   if reporter is None:
     reporter = FileReporter(metrics_path)
@@ -107,8 +124,20 @@ def setup_training(
     print("Loading dataset...")
   t0 = time.time()
   datasets, sources = load_bc_dataset(maze_dir)
+  if grid_sizes is not None:
+    datasets = restrict_grid_sizes(datasets, grid_sizes)
+    sources = restrict_grid_sizes(sources, grid_sizes)
+  n_train_levels_all = {gs: len(ds.bank.train_indices) for gs, ds in datasets.items()}
+  datasets = subset_train_levels(datasets, train_fraction, subset_seed)
   if verbose:
     print(f"Dataset loaded in {time.time() - t0:.1f}s")
+    if train_fraction < 1.0:
+      for gs, ds in sorted(datasets.items()):
+        print(
+          f"  grid_size={gs}: keeping {len(ds.bank.train_indices)} of "
+          f"{n_train_levels_all[gs]} training levels "
+          f"(train_fraction={train_fraction}, subset_seed={subset_seed})"
+        )
     for gs, ds in sorted(datasets.items()):
       n_train = int(ds.train_mask.sum())
       n_val = int(ds.val_mask.sum())
@@ -164,10 +193,10 @@ def setup_training(
 
   # --- Optimizer ---
   total_train_states = sum(int(ds.train_mask.sum()) for ds in datasets.values())
+  steps_per_epoch = sum(
+    epoch_batches(int(ds.train_mask.sum()), batch_size) for ds in datasets.values()
+  )
   if optimizer is None:
-    steps_per_epoch = sum(
-      epoch_batches(int(ds.train_mask.sum()), batch_size) for ds in datasets.values()
-    )
     effective_epochs = schedule_epochs if schedule_epochs is not None else epochs
     total_steps = steps_per_epoch * effective_epochs
     optimizer = make_optimizer(lr, total_steps)
@@ -217,6 +246,11 @@ def setup_training(
       "seed": seed,
       "n_params": n_params,
       "total_train_states": total_train_states,
+      "steps_per_epoch": steps_per_epoch,
+      "grid_sizes": sorted(datasets),
+      "train_fraction": train_fraction,
+      "subset_seed": subset_seed,
+      "dihedral_augment": dihedral_augment,
     }
     if wandb_config is not None:
       init_config.update(wandb_config)
@@ -236,6 +270,8 @@ def setup_training(
       "batch_size": batch_size,
       "lr": lr,
       "seed": seed,
+      "total_train_states": total_train_states,
+      "steps_per_epoch": steps_per_epoch,
       "datasets": {
         str(gs): {"n_states": ds.n_states, "n_levels": ds.n_levels}
         for gs, ds in datasets.items()

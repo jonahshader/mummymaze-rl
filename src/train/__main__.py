@@ -11,6 +11,13 @@ Usage:
   uv run python -m src.train config/bc_default.py
   uv run python -m src.train config/bc_default.py --lr=1e-4 --seed=42
   uv run python -m src.train config/adversarial_default.py --n_rounds=1
+  uv run python -m src.train config/bc_default.py --grid_sizes=[6] \\
+      --train_fraction=0.25 --subset_seed=0
+
+`grid_sizes` restricts the BC dataset and, with n_rounds > 1, the GA.
+`train_fraction` and `subset_seed` keep a seeded share of each grid size's
+training levels (`subset_train_levels` in dataset.py). `run_id` names the
+wandb run; it defaults to bc-<arch>-<seed>.
 """
 
 import json
@@ -37,6 +44,11 @@ DEFAULTS: dict[str, Any] = {
   "checkpoint_dir": None,
   "wandb_project": None,
   "metrics_path": "level_metrics.json",
+  "run_id": None,
+  # Data
+  "grid_sizes": [6, 8, 10],
+  "train_fraction": 1.0,
+  "subset_seed": 0,
   # Augmentation
   "dihedral_augment": False,
   "augment_levels": None,
@@ -53,7 +65,6 @@ DEFAULTS: dict[str, Any] = {
   "ga_seeds_per_gs": 100,
   "archive_bfs_bins": 20,
   "archive_states_bins": 20,
-  "grid_sizes": [6, 8, 10],
 }
 
 # Config keys that are callables (pass through without type coercion)
@@ -122,6 +133,10 @@ def main() -> None:
     epoch_offset=int(config.get("epoch_offset", 0)),
     step_offset=int(config.get("step_offset", 0)),
     dihedral_augment=bool(config.get("dihedral_augment", False)),
+    grid_sizes=[int(gs) for gs in config["grid_sizes"]],
+    train_fraction=float(config["train_fraction"]),
+    subset_seed=int(config["subset_seed"]),
+    run_id=str(config["run_id"]) if config["run_id"] else None,
     reporter=reporter,
     metrics_path=metrics_path,
     optimizer=callables.get("optimizer"),

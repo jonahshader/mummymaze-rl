@@ -38,7 +38,31 @@ uv run python -m src.train config/bc_default.py --epochs=20 --batch_size=2048 --
 
 # Adversarial training
 uv run python -m src.train config/adversarial_default.py
+
+# One grid size, a quarter of its training levels, with rotations and mirrors
+uv run python -m src.train config/bc_default.py --grid_sizes=[6] \
+    --train_fraction=0.25 --subset_seed=0 --dihedral_augment=true \
+    --arch=resnet-attn --hparams="{'attn_res': True, 'width': 4}" \
+    --checkpoint_dir=checkpoints/bc-gs6-quarter --run_id=bc-gs6-quarter
 ```
+
+The keys and their defaults are `DEFAULTS` in `src/train/__main__.py`. Those that
+choose the data:
+
+- `grid_sizes` (default `[6,8,10]`) trains on those grid sizes only. The train/val
+  split of each is the same whichever are chosen.
+- `train_fraction` (default 1.0) and `subset_seed` (default 0) keep a share of each
+  grid size's training levels: the levels are shuffled by `subset_seed` and the first
+  `ceil(train_fraction * n)` kept, so for one seed a quarter is inside a half is
+  inside the whole. Whole levels are kept or dropped, validation is untouched, and
+  the number of steps and the learning-rate schedule follow what is left.
+- `dihedral_augment` adds each kept training level's 180° rotation and two mirrors.
+
+A new model is canonical (`docs/CURRICULUM_TRAINING.md`, *Model*); `'canonical':
+False` in `hparams` builds the 10-channel network instead. With `checkpoint_dir`
+set, a checkpoint is saved after every epoch, as `<checkpoint_dir>/epochNNN`.
+`wandb_project` turns on wandb logging, and `run_id` names the run (default
+`bc-<arch>-<seed>`).
 
 **`src/train/ws_server.py`** — JSON-over-WebSocket server for inference, training,
 and the adversarial and curriculum loops. The viewer connects to it for its

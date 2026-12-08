@@ -1,5 +1,7 @@
 """Behavioral cloning dataset: per-state optimal actions from Rust BFS."""
 
+import dataclasses
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -168,3 +170,56 @@ def load_bc_dataset(
     )
 
   return datasets, sources
+
+
+def restrict_grid_sizes[T](
+  by_grid_size: dict[int, T], grid_sizes: list[int]
+) -> dict[int, T]:
+  """The entries of a per-grid-size dict for `grid_sizes` only.
+
+  Applied to what `load_bc_dataset` returns, not inside it: the train/val
+  split of each grid size is drawn from one key in turn, so the split of
+  the sizes kept is the one every checkpoint was trained and rated on.
+  """
+  missing = sorted(set(grid_sizes) - set(by_grid_size))
+  if missing:
+    raise ValueError(f"no levels of grid size {missing}; have {sorted(by_grid_size)}")
+  return {gs: by_grid_size[gs] for gs in sorted(set(grid_sizes))}
+
+
+def subset_train_levels(
+  datasets: dict[int, BCDataset], train_fraction: float, subset_seed: int
+) -> dict[int, BCDataset]:
+  """Keep a seeded `train_fraction` of each grid size's training levels.
+
+  Each grid size's training levels, taken in index order, are permuted by a
+  generator seeded with (`subset_seed`, grid size), and the first
+  ceil(train_fraction * n) are kept. For one `subset_seed` the kept sets are
+  therefore nested: a quarter is inside a half is inside the whole. n counts
+  every training level of the bank, the few with no solution (and so no
+  states) included.
+
+  A dropped level stays in the bank and its states stay in the arrays, in
+  neither mask, so bank indices and `sources` are unchanged. It leaves
+  `bank.train_indices` too, which is what dihedral expansion, GA seeding
+  and real replay draw from. Whole levels only, and validation is untouched.
+  """
+  if not 0.0 < train_fraction <= 1.0:
+    raise ValueError(f"train_fraction must be in (0, 1], got {train_fraction}")
+  if train_fraction == 1.0:
+    return datasets
+  out: dict[int, BCDataset] = {}
+  for gs, ds in datasets.items():
+    train_levels = np.sort(np.asarray(ds.bank.train_indices))
+    rng = np.random.default_rng([subset_seed, gs])
+    n_keep = math.ceil(train_fraction * len(train_levels))
+    kept = np.sort(rng.permutation(train_levels)[:n_keep])
+    keep_state = np.isin(np.asarray(ds.level_idx), kept)
+    out[gs] = dataclasses.replace(
+      ds,
+      bank=dataclasses.replace(
+        ds.bank, train_indices=jnp.asarray(kept, dtype=ds.bank.train_indices.dtype)
+      ),
+      train_mask=ds.train_mask & jnp.asarray(keep_state),
+    )
+  return out
