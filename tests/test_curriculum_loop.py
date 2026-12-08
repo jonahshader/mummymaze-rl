@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from src.train.augment import augment_dataset, dihedral_variants
-from src.train.curriculum_loop import curriculum_loop
+from src.train.curriculum_loop import curriculum_loop, epoch_train_mask
 from src.train.dataset import load_bc_dataset
 from src.train.lambda_weights import LevelLambdas, uniform_where_unsolved
 
@@ -31,13 +31,14 @@ TINY = dict(
 )
 
 
-# The five settings that shape levels and training, each turned off: the loop
-# as it ran before 2026-12-07.
+# The settings that shape levels and training, each turned off: the loop as it
+# ran before 2026-12-07.
 LEGACY: dict[str, object] = dict(
   ga_structure_weight=0.0,
   ga_carry_over=False,
   holdout_frac=0.0,
   real_replay_ratio=0.0,
+  epoch_ga_states=0,
   dihedral_augment=False,
   weight_decay=0.0,
 )
@@ -208,7 +209,7 @@ def test_stop_flag_ends_run_early(tmp_path: Path, stop_on: str) -> None:
 
 
 def test_legacy_settings_run(tmp_path: Path) -> None:
-  """With the five settings off, nothing is held out, the threshold is read
+  """With the settings off, nothing is held out, the threshold is read
   on the levels trained on, and the GA starts each round from random levels."""
   events = _run(tmp_path, overrides=LEGACY)
   by_type: dict[str, list[dict]] = {}
@@ -236,6 +237,67 @@ def test_dihedral_augment_and_holdout_change_the_training_set(tmp_path: Path) ->
   n_neither = next(e for e in neither if e["type"] == "round_start")["n_total_states"]
   # 9 of 12 levels, each with 3 variants besides itself
   assert n_both > 2 * n_neither
+
+
+def _pool(n_states: int, n_ga: int) -> tuple[np.ndarray, np.ndarray]:
+  """A dataset of `n_states` rows whose last `n_ga` are the GA pool, and the
+  real training rows: the first half of the rest."""
+  ga_mask = np.zeros(n_states, dtype=bool)
+  ga_mask[n_states - n_ga :] = True
+  return ga_mask, np.arange((n_states - n_ga) // 2)
+
+
+def test_epoch_budget_draws_a_fresh_sample_of_the_pool() -> None:
+  """A pool larger than the budget gives the budget's GA states and as many
+  real ones, drawn afresh each epoch; a smaller pool is used whole."""
+  ga_mask, real = _pool(10_000, 3_000)
+  rng = np.random.default_rng(0)
+  first, sizes = epoch_train_mask(ga_mask, real, 1_000, 1.0, rng)
+  second, _ = epoch_train_mask(ga_mask, real, 1_000, 1.0, rng)
+  assert sizes == {
+    "n_epoch_ga_states": 1_000,
+    "n_epoch_real_states": 1_000,
+    "n_epoch_states": 2_000,
+    "n_total_states": 3_000,
+  }
+  for mask in (first, second):
+    assert mask[ga_mask].sum() == 1_000
+    assert mask[real].sum() == 1_000
+    assert mask.sum() == 2_000
+  assert not np.array_equal(first[ga_mask], second[ga_mask])
+  assert not np.array_equal(first[real], second[real])
+
+  mask, sizes = epoch_train_mask(ga_mask, real, 5_000, 1.0, rng)
+  assert mask[ga_mask].all()
+  assert sizes["n_epoch_ga_states"] == sizes["n_epoch_real_states"] == 3_000
+
+
+@pytest.mark.parametrize("off", [0, None])
+def test_epoch_budget_off_trains_every_ga_state(off: int | None) -> None:
+  """Off, an epoch is the whole pool plus as many real states, capped at the
+  real ones: the old sizes, and the old draw of the replay sample."""
+  ga_mask, real = _pool(10_000, 3_000)
+  mask, sizes = epoch_train_mask(ga_mask, real, off, 1.0, np.random.default_rng(0))
+  assert mask[ga_mask].all()
+  replay = np.random.default_rng(0).choice(real, size=3_000, replace=False)
+  assert set(np.flatnonzero(mask & ~ga_mask)) == set(replay)
+  # With more GA states than the 2,000 real ones, replay is all of them.
+  ga_mask, real = _pool(10_000, 6_000)
+  _, sizes = epoch_train_mask(ga_mask, real, off, 1.0, np.random.default_rng(0))
+  assert sizes["n_epoch_ga_states"] == 6_000
+  assert sizes["n_epoch_real_states"] == 2_000
+
+
+def test_epoch_budget_in_the_loop(tmp_path: Path) -> None:
+  """Every epoch's sizes reach the `eval` event: with a budget under the pool,
+  the budget and as many real states."""
+  events = _run(tmp_path, overrides={"epoch_ga_states": 200})
+  evals = [e for e in events if e["type"] == "eval"]
+  assert len(evals) == 4
+  for ev in evals:
+    assert ev["n_total_states"] > 200
+    assert ev["n_epoch_ga_states"] == ev["n_epoch_real_states"] == 200
+    assert ev["n_epoch_states"] == 400
 
 
 def test_lambda_weighting_run(tmp_path: Path) -> None:

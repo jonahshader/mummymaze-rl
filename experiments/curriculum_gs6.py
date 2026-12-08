@@ -61,6 +61,13 @@ def main() -> None:
     help="Real training states replayed per GA training state; 0 for none",
   )
   parser.add_argument(
+    "--epoch-ga-states",
+    type=int,
+    default=100_000,
+    help="GA training states drawn into each epoch from all accumulated so "
+    "far (all of them while fewer); 0 trains on every GA state every epoch",
+  )
+  parser.add_argument(
     "--no-dihedral-augment",
     action="store_true",
     help="Don't train on the GA levels' 180° rotations and mirrors",
@@ -108,6 +115,7 @@ def main() -> None:
     ga_carry_over=not args.no_ga_carry_over,
     holdout_frac=args.holdout_frac,
     real_replay_ratio=args.real_replay_ratio,
+    epoch_ga_states=args.epoch_ga_states,
     dihedral_augment=not args.no_dihedral_augment,
     state_weighting=args.state_weighting,
     batch_size=args.batch_size,

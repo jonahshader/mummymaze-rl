@@ -3,8 +3,8 @@
 Trains a policy on generated levels, from scratch or from `checkpoint`. The
 real validation levels are held out and are the goal metric. Each round:
   1. Train until mean win prob on the round's held-out levels reaches the
-     threshold, on all GA levels so far plus a replay sample of the real
-     training levels
+     threshold, each epoch on a fixed-size sample of the GA levels' states
+     so far plus a replay sample of the real training levels' states
   2. Run the multi-GA to generate new levels at `target_log_wp` policy win
      prob, each run aiming at the solution length and state count of a real
      level and continuing from its population of the round before
@@ -31,13 +31,15 @@ Events passed to `on_event` (plain JSON-serializable dicts, keyed by "type"):
   baseline        val_mean_win_prob, val_mean_win_prob_nonzero, n_val_zero:
                   the starting model on the validation levels, before training
   round_start     round, n_rounds, n_round_levels, n_holdout, n_total_states
-                  (GA training states)
+                  (GA training states, the pool an epoch draws from)
   eval            round, epoch_in_round (0-based), epoch (cumulative epochs
                   trained this run), round_mean_win_prob (the threshold
                   metric: on the round's held-out levels, or on its training
                   levels when nothing is held out), round_train_win_prob,
                   val_mean_win_prob, val_mean_win_prob_nonzero, n_val_zero,
-                  win_prob_threshold
+                  win_prob_threshold, and the epoch's sizes: n_epoch_ga_states,
+                  n_epoch_real_states, n_epoch_states (their sum),
+                  n_total_states (the pool)
   round_end       round, levels (the GA levels made at this round's end, empty
                   on the last round), levels_path (str | None), timings
                   ({section: seconds} for this round), threshold_reached,
@@ -102,6 +104,7 @@ def curriculum_loop(
   ga_carry_over: bool = True,
   holdout_frac: float = 0.25,
   real_replay_ratio: float = 1.0,
+  epoch_ga_states: int | None = 100_000,
   dihedral_augment: bool = True,
   state_weighting: str = "uniform",
   batch_size: int = 2048,
@@ -130,7 +133,7 @@ def curriculum_loop(
   `epochs_per_eval` epochs of training.
 
   What shapes the levels and the training, each with the value that turns it
-  off (all five off is the loop as runs 1 to 3 ran it):
+  off (all off is the loop as runs 1 to 3 ran it):
     ga_structure_weight  Weight of the distance, in decades, between a
       level's solution length and state count and those of the real level
       its GA run aims at. 0 scores a level on policy win prob alone.
@@ -141,7 +144,13 @@ def curriculum_loop(
       the next round; the threshold is checked on them. 0 checks it on the
       levels just trained on.
     real_replay_ratio  Real training states sampled into each epoch per GA
-      training state. 0 trains on GA levels alone.
+      training state in it. 0 trains on GA levels alone.
+    epoch_ga_states  GA training states in each epoch: a sample without
+      replacement of all accumulated so far, or all of them while there are
+      fewer, drawn afresh with the replay sample before each
+      `epochs_per_eval` epochs. Below the 147,908 real training states it keeps
+      replay at `real_replay_ratio` and epochs from growing with the round.
+      0 or None trains on every GA state every epoch.
     dihedral_augment  Train on each GA level's 180° rotation and two mirrors
       too (`dihedral_variants`).
 
@@ -184,6 +193,7 @@ def curriculum_loop(
     "ga_carry_over": ga_carry_over,
     "holdout_frac": holdout_frac,
     "real_replay_ratio": real_replay_ratio,
+    "epoch_ga_states": epoch_ga_states,
     "dihedral_augment": dihedral_augment,
     "state_weighting": state_weighting,
     "weight_decay": weight_decay,
@@ -312,15 +322,19 @@ def curriculum_loop(
       if lambdas is not None:
         lambdas.add(datasets[grid_size], n_levels_before, levels)
 
-    def epoch_datasets() -> dict[int, BCDataset]:
-      """This epoch's training set: every GA state plus the replay sample,
-      the GA states' targets scaled by their weights."""
+    def epoch_datasets() -> tuple[dict[int, BCDataset], dict[str, int]]:
+      """This epoch's training set, and its sizes: the GA states drawn from
+      the pool (all of them without a budget) plus the replay sample, the GA
+      states' targets scaled by their weights."""
       ds = datasets[grid_size]
-      n_replay = min(len(real_train_states), round(real_replay_ratio * n_ga_states()))
-      if n_replay > 0:
-        mask = np.asarray(ds.train_mask).copy()
-        mask[rng.choice(real_train_states, size=n_replay, replace=False)] = True
-        ds = dataclasses.replace(ds, train_mask=jnp.asarray(mask))
+      mask, sizes = epoch_train_mask(
+        np.asarray(ds.train_mask),
+        real_train_states,
+        epoch_ga_states,
+        real_replay_ratio,
+        rng,
+      )
+      ds = dataclasses.replace(ds, train_mask=jnp.asarray(mask))
       if lambdas is not None:
         with timer("lambda_weights"):
           t0 = time.perf_counter()
@@ -339,7 +353,7 @@ def curriculum_loop(
           f"{np.mean(np.isclose(weights, 0.01 * weights.max())):.0%} at the floor, "
           f"max {weights.max():.1f}, {lambdas.n_unsolved} levels unsolved"
         )
-      return {grid_size: ds}
+      return {grid_size: ds}, sizes
 
     # --- GA: one fitness expression per run, and what carries over ---
     fitness_expr = f"-abs(log_policy_win_prob - ({target_log_wp}))"
@@ -516,7 +530,12 @@ def curriculum_loop(
       for epoch_in_round in range(max_epochs_per_round):
         check_stop()
         emit({"type": "phase", "round": round_idx, "phase": "training"})
-        train_datasets = epoch_datasets()
+        train_datasets, epoch_sizes = epoch_datasets()
+        print(
+          f"  Epoch states: {epoch_sizes['n_epoch_ga_states']} GA "
+          f"of {epoch_sizes['n_total_states']} + "
+          f"{epoch_sizes['n_epoch_real_states']} real"
+        )
         with timer("train"):
           state = train_epochs(
             state,
@@ -563,6 +582,7 @@ def curriculum_loop(
             "val_mean_win_prob_nonzero": val_nonzero,
             "n_val_zero": val_zero,
             "win_prob_threshold": win_prob_threshold,
+            **epoch_sizes,
           }
         )
 
@@ -578,8 +598,8 @@ def curriculum_loop(
               "curriculum/round": float(round_idx),
               "curriculum/epoch_in_round": float(epoch_in_round),
               "curriculum/n_round_levels": float(n_round_levels),
-              "curriculum/n_total_states": float(n_ga_states()),
-            },
+            }
+            | {f"curriculum/{k}": float(v) for k, v in epoch_sizes.items()},
           )
 
         if round_mean >= win_prob_threshold:
@@ -685,6 +705,37 @@ def curriculum_loop(
   print(f"\n{timer.summary()}")
   print("\nCurriculum training complete.")
   emit({"type": "done", "stopped": stopped, "rounds_completed": rounds_completed})
+
+
+def epoch_train_mask(
+  ga_mask: np.ndarray,
+  real_rows: np.ndarray,
+  epoch_ga_states: int | None,
+  real_replay_ratio: float,
+  rng: np.random.Generator,
+) -> tuple[np.ndarray, dict[str, int]]:
+  """An epoch's training rows, and its sizes for the `eval` event.
+
+  `ga_mask` marks the pool of GA training states. Of them `epoch_ga_states`
+  are drawn without replacement, or all while there are no more than that
+  or it is 0 or None; then `real_replay_ratio` real states per GA state
+  drawn, from `real_rows`, as many as there are at most.
+  """
+  pool = np.flatnonzero(ga_mask)
+  mask = ga_mask.copy()
+  if epoch_ga_states and len(pool) > epoch_ga_states:
+    mask[:] = False
+    mask[rng.choice(pool, size=epoch_ga_states, replace=False)] = True
+  n_ga = int(mask.sum())
+  n_real = min(len(real_rows), round(real_replay_ratio * n_ga))
+  if n_real > 0:
+    mask[rng.choice(real_rows, size=n_real, replace=False)] = True
+  return mask, {
+    "n_epoch_ga_states": n_ga,
+    "n_epoch_real_states": n_real,
+    "n_epoch_states": n_ga + n_real,
+    "n_total_states": len(pool),
+  }
 
 
 def _save_levels_jsonl(
