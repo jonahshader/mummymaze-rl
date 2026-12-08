@@ -12,8 +12,12 @@ import numpy as np
 import pytest
 
 from src.train.augment import augment_dataset, dihedral_variants
-from src.train.curriculum_loop import curriculum_loop, epoch_train_mask
-from src.train.dataset import load_bc_dataset
+from src.train.curriculum_loop import (
+  curriculum_loop,
+  epoch_train_mask,
+  ga_size_targets,
+)
+from src.train.dataset import load_bc_dataset, real_levels
 from src.train.lambda_weights import LevelLambdas, uniform_where_unsolved
 
 TINY = dict(
@@ -286,6 +290,48 @@ def test_epoch_budget_off_trains_every_ga_state(off: int | None) -> None:
   _, sizes = epoch_train_mask(ga_mask, real, off, 1.0, np.random.default_rng(0))
   assert sizes["n_epoch_ga_states"] == 6_000
   assert sizes["n_epoch_real_states"] == 2_000
+
+
+@pytest.fixture(scope="module")
+def real_shapes() -> list[tuple[int, int]]:
+  """(solution length, state count) of the solvable real gs=6 training
+  levels, in the order the loop draws its GA targets from."""
+  datasets, sources = load_bc_dataset(Path("mazes"))
+  train = real_levels(sources[6], datasets[6].bank.train_indices, Path("mazes"))
+  return [
+    (e["bfs_moves"], e["n_states"]) for e in mummymaze_rust.ga_evaluate_batch(train)
+  ]
+
+
+def test_stratified_targets_cover_the_real_lengths(
+  real_shapes: list[tuple[int, int]],
+) -> None:
+  """Every seed's 64 targets have the real levels' length quartiles, to
+  within a move and a half: the real median is 20, and independent draws
+  gave seed 0 one of 11."""
+  real = np.percentile([bfs for bfs, _ in real_shapes], [25, 50, 75])
+  for seed in range(5):
+    rng = np.random.default_rng(seed)
+    targets = ga_size_targets(real_shapes, 64, stratified=True, seed=seed, rng=rng)
+    assert len(targets) == 64
+    assert set(targets) <= set(real_shapes)
+    got = np.percentile([bfs for bfs, _ in targets], [25, 50, 75])
+    np.testing.assert_allclose(got, real, atol=1.5)
+
+
+def test_independent_targets_are_the_old_draw(
+  real_shapes: list[tuple[int, int]],
+) -> None:
+  """Off, the targets are 64 independent draws by the loop's generator,
+  whose medians for seeds 0, 1 and 2 are the ones recorded for the pacing
+  sweep (CURRICULUM_TRAINING.md)."""
+  assert len(real_shapes) == 1520
+  medians = []
+  for seed in range(3):
+    rng = np.random.default_rng(seed)
+    targets = ga_size_targets(real_shapes, 64, stratified=False, seed=seed, rng=rng)
+    medians.append(np.median([bfs for bfs, _ in targets]))
+  assert medians == [11, 18, 21.5]
 
 
 def test_epoch_budget_in_the_loop(tmp_path: Path) -> None:

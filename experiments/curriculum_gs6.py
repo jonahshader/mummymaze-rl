@@ -44,6 +44,12 @@ def main() -> None:
     "and state count in the GA fitness; 0 scores on policy win prob alone",
   )
   parser.add_argument(
+    "--no-ga-stratified-targets",
+    action="store_true",
+    help="Draw each GA run's real level independently, not one from each "
+    "stratum of the real levels' solution lengths",
+  )
+  parser.add_argument(
     "--no-ga-carry-over",
     action="store_true",
     help="Start every round's GA from random levels alone",
@@ -112,6 +118,7 @@ def main() -> None:
     ga_pop_size=args.ga_pop_size,
     n_ga_runs=args.n_ga_runs,
     ga_structure_weight=args.ga_structure_weight,
+    ga_stratified_targets=not args.no_ga_stratified_targets,
     ga_carry_over=not args.no_ga_carry_over,
     holdout_frac=args.holdout_frac,
     real_replay_ratio=args.real_replay_ratio,

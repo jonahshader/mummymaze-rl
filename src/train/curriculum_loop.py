@@ -101,6 +101,7 @@ def curriculum_loop(
   ga_pop_size: int = 16,
   n_ga_runs: int = 64,
   ga_structure_weight: float = 1.0,
+  ga_stratified_targets: bool = True,
   ga_carry_over: bool = True,
   holdout_frac: float = 0.25,
   real_replay_ratio: float = 1.0,
@@ -137,6 +138,12 @@ def curriculum_loop(
     ga_structure_weight  Weight of the distance, in decades, between a
       level's solution length and state count and those of the real level
       its GA run aims at. 0 scores a level on policy win prob alone.
+    ga_stratified_targets  The runs' real levels are drawn one from each of
+      `n_ga_runs` equal-count strata of the real training levels' solution
+      lengths (`ga_size_targets`), so that every seed's targets
+      cover the real spread. False draws them independently, which gave
+      seed 0 a median target of 11 moves against the real levels' 20.
+      Either way a run keeps its target for the whole run.
     ga_carry_over  Each GA run continues from its population of the round
       before, with `n_random_levels` fresh random levels dealt in. False
       starts every round from the random levels alone.
@@ -190,6 +197,7 @@ def curriculum_loop(
     "ga_pop_size": ga_pop_size,
     "n_ga_runs": n_ga_runs,
     "ga_structure_weight": ga_structure_weight,
+    "ga_stratified_targets": ga_stratified_targets,
     "ga_carry_over": ga_carry_over,
     "holdout_frac": holdout_frac,
     "real_replay_ratio": real_replay_ratio,
@@ -360,15 +368,19 @@ def curriculum_loop(
     run_exprs: list[str] | None = None
     if ga_structure_weight > 0:
       real_train = real_levels(real_sources, bank.train_indices, maze_dir)
+      # Of the solvable ones: BFS evaluation leaves out the others.
       shapes = [
         (e["bfs_moves"], e["n_states"])
         for e in mummymaze_rust.ga_evaluate_batch(real_train)
       ]
+      targets = ga_size_targets(
+        shapes, n_ga_runs, stratified=ga_stratified_targets, seed=seed, rng=rng
+      )
       run_exprs = [
         fitness_expr
         + f" - {ga_structure_weight} * (abs(log(bfs_moves / {bfs}))"
         + f" + abs(log(n_states / {n_st})))"
-        for bfs, n_st in (shapes[i] for i in rng.integers(len(shapes), size=n_ga_runs))
+        for bfs, n_st in targets
       ]
     carried: list[list[mummymaze_rust.Level]] | None = None
     used: set[int] = set()
@@ -705,6 +717,31 @@ def curriculum_loop(
   print(f"\n{timer.summary()}")
   print("\nCurriculum training complete.")
   emit({"type": "done", "stopped": stopped, "rounds_completed": rounds_completed})
+
+
+def ga_size_targets(
+  shapes: list[tuple[int, int]],
+  n_runs: int,
+  *,
+  stratified: bool,
+  seed: int,
+  rng: np.random.Generator,
+) -> list[tuple[int, int]]:
+  """One (solution length, state count) target per GA run, from the real
+  levels' `shapes`.
+
+  Stratified, the shapes are sorted by solution length, ties by state count,
+  and cut into `n_runs` strata of equal count (to within one), and each run
+  gets a level drawn from its own stratum by a generator of its own under
+  `seed`: together the targets cover the real levels' spread, where
+  independent draws can leave whole stretches of it out. Otherwise each is
+  an independent draw from `rng`, the loop's generator, as before.
+  """
+  if not stratified:
+    return [shapes[i] for i in rng.integers(len(shapes), size=n_runs)]
+  strata_rng = np.random.default_rng(derive_seed(seed, "ga_targets"))
+  order = sorted(range(len(shapes)), key=lambda i: shapes[i])
+  return [shapes[strata_rng.choice(s)] for s in np.array_split(order, n_runs)]
 
 
 def epoch_train_mask(
