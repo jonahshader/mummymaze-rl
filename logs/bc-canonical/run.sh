@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Step 3 of the plan of 2026-12-07: BC from scratch on canonical input.
-# usage: run.sh all | curve
-# "all": one run on every grid size, 50 epochs, as epoch050 was trained.
-# "curve": gs=6 only on a quarter, a half and all of the training levels, two
-# seeds, one run at a time. Epochs are scaled so every arm takes the same
-# number of gradient steps (100 epochs of the full gs=6 set).
+# usage: run.sh all | curve SEED | rest SEED PID
+# "all": one run on every grid size, 50 epochs, as epoch050 was trained. It
+# waits for every curve lane to end: beside a gs=6 run it ran out of GPU memory
+# in its first epoch (2026-12-08).
+# "curve SEED": gs=6 only on all, a half and a quarter of the training levels,
+# one run at a time. Epochs are scaled so every arm takes the same number of
+# gradient steps (100 epochs of the full gs=6 set). Two lanes fit on the GPU.
+# "rest SEED PID": the half and the quarter, once process PID has ended.
 set -u
 cd "$(dirname "$0")/../.."
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
@@ -17,14 +20,23 @@ run() { # name, then the run's own flags
     --checkpoint_dir="checkpoints/bc-canonical/$name" \
     --metrics_path="logs/bc-canonical/$name.level_metrics.json" \
     > "logs/bc-canonical/$name.log" 2>&1
-  echo "$(date -Is) end $name (exit $?)" >> logs/bc-canonical/batch.log
+  local rc=$?
+  echo "$(date -Is) end $name (exit $rc)" >> logs/bc-canonical/batch.log
+}
+rest() {
+  run gs6-f050-s$1 --grid_sizes=[6] --train_fraction=0.5 --epochs=200 --seed=$1 --subset_seed=$1
+  run gs6-f025-s$1 --grid_sizes=[6] --train_fraction=0.25 --epochs=400 --seed=$1 --subset_seed=$1
 }
 case "$1" in
-  all) run all-s0 --epochs=50 --seed=0 ;;
+  all)
+    sleep 30
+    while pgrep -f "run.sh (curve|rest)" > /dev/null; do sleep 60; done
+    run all-s0 --epochs=50 --seed=0 ;;
   curve)
-    for s in 0 1; do
-      run gs6-f100-s$s --grid_sizes=[6] --train_fraction=1.0 --epochs=100 --seed=$s --subset_seed=$s
-      run gs6-f050-s$s --grid_sizes=[6] --train_fraction=0.5 --epochs=200 --seed=$s --subset_seed=$s
-      run gs6-f025-s$s --grid_sizes=[6] --train_fraction=0.25 --epochs=400 --seed=$s --subset_seed=$s
-    done ;;
+    run gs6-f100-s$2 --grid_sizes=[6] --train_fraction=1.0 --epochs=100 --seed=$2 --subset_seed=$2
+    rest $2 ;;
+  rest)
+    tail --pid=$3 -f /dev/null
+    echo "$(date -Is) end gs6-f100-s$2 (its driver was replaced; see its log)" >> logs/bc-canonical/batch.log
+    rest $2 ;;
 esac
