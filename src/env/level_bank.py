@@ -237,11 +237,15 @@ def _build_bank(
   )
 
 
-def dihedral_syms(has_gate: bool) -> list[int]:
-  """Valid non-identity dihedral symmetries for a level."""
-  if has_gate:
-    return [2, 4, 5]  # rot180, h_mirror, v_mirror
-  return [1, 2, 3, 4, 5, 6, 7]
+# The symmetries a level is trained on besides itself, in
+# `Level.apply_dihedral`'s numbering (`parse.rs`): the 180° rotation and the
+# two mirrors. They keep rows as rows, so they keep `flip`, and they are the
+# ones a gate survives. The other four (1, 3, 6, 7: the quarter turns and the
+# two transposes) exchange rows and columns and toggle `flip`. A
+# `CanonicalPolicy` transposes a `flip=True` level back, so each of those
+# four reaches the network as the same input as one of these four: they would
+# add nothing but a second copy.
+AXIS_PRESERVING_SYMS = (2, 4, 5)
 
 
 def load_all_levels(

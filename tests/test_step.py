@@ -196,7 +196,7 @@ class TestSimpleLevel:
     _run_action_sequence(sublevel, header, actions)
 
   def test_red_mummy(self) -> None:
-    """Red mummy chase prioritizes vertical."""
+    """Red mummy chase prioritizes horizontal (in the engine's frame)."""
     sublevel, header = _make_simple_sublevel(flip=True)
     _run_action_sequence(sublevel, header, [ACTION_WAIT] * 5)
 

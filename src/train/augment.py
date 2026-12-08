@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import mummymaze_rust
 import numpy as np
 
-from src.env.level_bank import LevelBank, dihedral_syms
+from src.env.level_bank import AXIS_PRESERVING_SYMS, LevelBank
 from src.env.level_load import exit_cell
 from src.env.types import MAX_MUMMIES, MAX_SCORPIONS, MAX_TRAPS
 from src.train.dataset import BCDataset, decode_action_masks
@@ -37,8 +37,14 @@ def load_augment_levels(path: Path) -> list[mummymaze_rust.Level]:
 def dihedral_variants(
   level: mummymaze_rust.Level,
 ) -> list[mummymaze_rust.Level]:
-  """Return all non-identity dihedral variants of a level."""
-  return [level.apply_dihedral(sym) for sym in dihedral_syms(level.has_gate)]
+  """The three other levels `level` is trained on with: its 180° rotation
+  and its two mirrors, each with `level`'s own `flip`.
+
+  With the level itself these are the four distinct inputs a
+  `CanonicalPolicy` can be shown (`AXIS_PRESERVING_SYMS`), for a level with
+  a gate or without.
+  """
+  return [level.apply_dihedral(sym) for sym in AXIS_PRESERVING_SYMS]
 
 
 def solve_levels(
@@ -182,8 +188,8 @@ def augment_dataset(
 ) -> dict[int, BCDataset]:
   """Append GA level data to existing datasets. New levels go to train set only.
 
-  If dihedral_augment is True, each new level is expanded with all valid
-  dihedral variants before solving and merging.
+  If dihedral_augment is True, each new level is expanded with its
+  `dihedral_variants` before solving and merging.
   """
   if not new_levels:
     return base
@@ -269,8 +275,8 @@ def expand_dihedral_train(
   """Generate dihedral variants of train-only canonical levels.
 
   Only expands levels in the train split to avoid leaking val data into
-  training. Parses canonical levels from .dat files, applies each valid
-  non-identity dihedral symmetry, and returns the expanded list.
+  training. Parses the deduplicated levels from .dat files and returns
+  the `dihedral_variants` of each.
   """
   # Build train-only source indices per grid_size
   train_indices: dict[int, set[int]] = {}
@@ -304,7 +310,7 @@ def apply_dihedral_augmentation(
 ) -> dict[int, BCDataset]:
   """Expand training set with dihedral variants of train-only levels.
 
-  Generates non-identity dihedral variants, BFS-solves them, and merges
+  Generates each level's `dihedral_variants`, BFS-solves them, and merges
   into the datasets. Val levels are not expanded.
   """
   if verbose:

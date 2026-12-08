@@ -63,7 +63,7 @@ def main() -> None:
   parser.add_argument(
     "--no-dihedral-augment",
     action="store_true",
-    help="Don't train on the GA levels' rotations and mirrors",
+    help="Don't train on the GA levels' 180° rotations and mirrors",
   )
   parser.add_argument(
     "--state-weighting",
@@ -78,7 +78,13 @@ def main() -> None:
   parser.add_argument("--lr", type=float, default=3e-4)
   parser.add_argument("--weight-decay", type=float, default=0.01)
   parser.add_argument("--arch", type=str, default="cnn")
-  parser.add_argument("--hparams", type=str, default=None, help="JSON hparams dict")
+  parser.add_argument(
+    "--hparams",
+    type=str,
+    default=None,
+    help="JSON hparams dict. A new model is a CanonicalPolicy unless it has "
+    '"canonical": false; with --checkpoint the flag is the checkpoint\'s',
+  )
   parser.add_argument(
     "--checkpoint", type=Path, default=None, help="Resume from checkpoint"
   )

@@ -101,8 +101,11 @@ def move_enemy_one_step(
   """Compute one step of enemy chase toward player.
 
   is_red is a runtime bool — axis priority selected via jnp.where.
-  White (is_red=False): try horizontal first, then vertical.
-  Red  (is_red=True):  try vertical first, then horizontal.
+  White (is_red=False): try vertical first, then horizontal.
+  Red  (is_red=True):  try horizontal first, then vertical.
+
+  That is in the engine's frame, which is the transpose of the game's
+  screen: on screen a white mummy closes the horizontal distance first.
   """
   # Horizontal chase direction
   h_dir = jnp.where(ec > pc, jnp.int32(ACTION_WEST), jnp.int32(ACTION_EAST))

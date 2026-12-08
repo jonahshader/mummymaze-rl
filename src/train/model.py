@@ -8,6 +8,8 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float, Key, PRNGKeyArray, UInt32
 
+from src.env.canonical import TRANSPOSE_ACTIONS
+
 # All model classes must:
 #   - Be eqx.Module subclasses
 #   - Accept (key: PRNGKeyArray) as sole __init__ arg (plus optional **hparams)
@@ -28,9 +30,9 @@ DEFAULT_ARCH = "cnn"
 OBS_CHANNELS = 10
 CANONICAL_CHANNELS = 9
 
-# What each action is on the transposed map: N<->W, S<->E, wait stays. It is
-# its own inverse, so it maps logits both ways.
-_TRANSPOSE_ACTIONS = (3, 2, 1, 0, 4)
+# The hparam that says whether a model is a `CanonicalPolicy`. It is not an
+# argument of any network class: `make_model` takes it out of the hparams.
+CANONICAL = "canonical"
 
 
 def register_model(name: str) -> Callable[[type[eqx.Module]], type[eqx.Module]]:
@@ -43,21 +45,32 @@ def register_model(name: str) -> Callable[[type[eqx.Module]], type[eqx.Module]]:
   return decorator
 
 
+def with_canonical(hparams: dict[str, object] | None) -> dict[str, object]:
+  """`hparams` with `canonical` spelled out: True unless it says otherwise.
+
+  What a caller that builds a new model records, so that the flag is in the
+  run's config and not only implied by the default.
+  """
+  return {CANONICAL: True} | (hparams or {})
+
+
 def make_model(arch: str, key: PRNGKeyArray, **hparams: object) -> eqx.Module:
   """Create a model by architecture name, forwarding hparams to __init__.
 
-  `canonical` (bool, default False) is taken out of `hparams` rather than
+  `canonical` (bool, default True) is taken out of `hparams` rather than
   forwarded: with it, the network is built for the 9 canonical channels and
   returned inside a `CanonicalPolicy`, which still takes the 10-channel
-  observation. It is not a named parameter because callers pass an untyped
-  `**hparams` dict, which a typed keyword would not accept.
+  observation. `canonical=False` is the bare 10-channel network, which is
+  what every checkpoint saved before the flag existed holds. It is not a
+  named parameter because callers pass an untyped `**hparams` dict, which a
+  typed keyword would not accept.
 
   Raises KeyError with available architectures if name is unknown.
   """
   if arch not in MODEL_REGISTRY:
     available = ", ".join(sorted(MODEL_REGISTRY))
     raise KeyError(f"Unknown architecture {arch!r}. Available: {available}")
-  canonical = hparams.pop("canonical", False)
+  canonical = hparams.pop(CANONICAL, True)
   if not isinstance(canonical, bool):
     raise TypeError(f"canonical must be a bool, got {canonical!r}")
   if not canonical:
@@ -72,16 +85,21 @@ def model_hparams(arch: str) -> dict[str, inspect.Parameter]:
   """Return the optional hparams (with defaults) for an architecture.
 
   Excludes `self` and `key` — returns only keyword-only params that
-  the model's __init__ accepts beyond the required PRNG key.
+  the model's __init__ accepts beyond the required PRNG key, plus
+  `canonical`, which `make_model` takes for every architecture.
   """
   if arch not in MODEL_REGISTRY:
     return {}
   sig = inspect.signature(MODEL_REGISTRY[arch].__init__)
-  return {
+  params = {
     name: param
     for name, param in sig.parameters.items()
     if name not in ("self", "key") and param.default is not inspect.Parameter.empty
   }
+  params[CANONICAL] = inspect.Parameter(
+    CANONICAL, inspect.Parameter.KEYWORD_ONLY, default=True, annotation=bool
+  )
+  return params
 
 
 def parse_hparams(arch: str, raw: list[str]) -> dict[str, object]:
@@ -507,4 +525,4 @@ class CanonicalPolicy(eqx.Module):
     flip = obs[OBS_CHANNELS - 1, 0, 0] > 0.5
     # A registered model: Float[Array, "9 H W"] -> Float[Array, "5"]
     logits: Float[Array, "5"] = self.inner(self.canonical_input(obs))  # type: ignore[call-non-callable]
-    return jnp.where(flip, logits[jnp.array(_TRANSPOSE_ACTIONS)], logits)
+    return jnp.where(flip, logits[jnp.array(TRANSPOSE_ACTIONS)], logits)

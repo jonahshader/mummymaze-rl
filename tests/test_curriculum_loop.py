@@ -224,8 +224,8 @@ def test_legacy_settings_run(tmp_path: Path) -> None:
 
 
 def test_dihedral_augment_and_holdout_change_the_training_set(tmp_path: Path) -> None:
-  """Round 0 trains on the 9 levels not held out, with their rotations and
-  mirrors; with both off it trains on the 12 levels as they are."""
+  """Round 0 trains on the 9 levels not held out, with their 180° rotations
+  and mirrors; with both off it trains on the 12 levels as they are."""
   both = _run(tmp_path / "a", stop_on="round_start")
   neither = _run(
     tmp_path / "b",
@@ -234,7 +234,7 @@ def test_dihedral_augment_and_holdout_change_the_training_set(tmp_path: Path) ->
   )
   n_both = next(e for e in both if e["type"] == "round_start")["n_total_states"]
   n_neither = next(e for e in neither if e["type"] == "round_start")["n_total_states"]
-  # 9 of 12 levels, each with 3 to 7 variants besides itself
+  # 9 of 12 levels, each with 3 variants besides itself
   assert n_both > 2 * n_neither
 
 

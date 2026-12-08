@@ -12,7 +12,7 @@
   - `legal_actions.py` is which actions are legal in a state and the softmax over them, for a policy handed to a Rust Markov solve.
   - `markov_jax.py` is the differentiable Markov solver (surrogate gradient trick). Its docstring says how many iterations a policy needs and why it must be warm-started.
   - `ws_server.py` is the JSON-over-WebSocket server the viewer connects to, wrapping `model_server.py`.
-  - Models are equinox modules registered with `@register_model` in `model.py`.
+  - Models are equinox modules registered with `@register_model` in `model.py`. `make_model` wraps a new one in `CanonicalPolicy` unless given `canonical=False`: the wrapper takes the 10-channel observation and gives the network 9, with a `flip=True` level transposed. A checkpoint records which it holds (`checkpoint.py`), and one with no record is a legacy bare network.
 - `baselines/random_agent.py` — random policy baseline
 - `tui.py` — terminal UI
 

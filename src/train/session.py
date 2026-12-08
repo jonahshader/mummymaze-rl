@@ -17,7 +17,7 @@ from src.train.callbacks import (
 from src.train.checkpoint import load_checkpoint
 from src.train.config import TrainComponents, TrainConfig, TrainState
 from src.train.dataset import BCDataset, epoch_batches, load_bc_dataset
-from src.train.model import DEFAULT_ARCH, make_model
+from src.train.model import DEFAULT_ARCH, make_model, with_canonical
 from src.train.optim import count_params, make_optimizer
 from src.train.reporter import FileReporter, MetricsReporter
 from src.train.train_bc import train_epochs
@@ -152,6 +152,9 @@ def setup_training(
     if ckpt.key is not None:
       key = ckpt.key
   else:
+    # A new model is canonical unless the hparams say otherwise; the resolved
+    # flag goes into the config, and so into wandb and the checkpoints.
+    model_hps = with_canonical(model_hps)
     key, model_key = jr.split(key)
     model = make_model(arch, model_key, **model_hps)
 
@@ -207,6 +210,7 @@ def setup_training(
 
     init_config: dict[str, object] = {
       "arch": arch,
+      "hparams": model_hps,
       "epochs": epochs,
       "batch_size": batch_size,
       "lr": lr,

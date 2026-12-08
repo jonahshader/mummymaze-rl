@@ -122,7 +122,9 @@ def curriculum_loop(
   `experiments/curriculum_gs6.py` and the viewer's Curriculum tab: run 2's
   sizes (docs/CURRICULUM_TRAINING.md), which every run since has used. The
   model is the exception: `arch`, `hparams` and `checkpoint` are the
-  caller's, and must agree with each other.
+  caller's, and must agree with each other. A new model is a
+  `CanonicalPolicy` unless `hparams` says `canonical: False`; a checkpoint's
+  model is whichever its file says.
 
   `max_epochs_per_round` counts evaluations: each one follows
   `epochs_per_eval` epochs of training.
@@ -140,7 +142,8 @@ def curriculum_loop(
       levels just trained on.
     real_replay_ratio  Real training states sampled into each epoch per GA
       training state. 0 trains on GA levels alone.
-    dihedral_augment  Train on each GA level's rotations and mirrors too.
+    dihedral_augment  Train on each GA level's 180° rotation and two mirrors
+      too (`dihedral_variants`).
 
   `state_weighting` sets how much each GA training state counts in the BC
   loss. "uniform" counts every state the same. "lambda" weights each by its
@@ -242,7 +245,9 @@ def curriculum_loop(
   if checkpoint_dir is not None:
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     recorded = knobs | {"seed": seed, "batch_size": batch_size, "lr": lr}
-    recorded |= {"arch": arch, "hparams": hparams}
+    # The session's hparams, not the argument: they carry `canonical`, from
+    # the checkpoint or from the default for a new model.
+    recorded |= {"arch": session.config.arch, "hparams": session.config.hparams}
     (checkpoint_dir / "curriculum_config.json").write_text(
       json.dumps(recorded, indent=2) + "\n"
     )

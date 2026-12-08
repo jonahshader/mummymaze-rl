@@ -19,12 +19,12 @@ from scipy.special import softmax as scipy_softmax
 
 from src.env.types import LevelData
 from src.train.callbacks import make_checkpoint_fn
-from src.train.checkpoint import load_checkpoint, load_model_weights
+from src.train.checkpoint import load_checkpoint
 from src.train.config import TrainConfig, TrainState
 from src.train.dataset import BCDataset, epoch_batches, load_bc_dataset
 from src.train.ga import level_to_level_data
 from src.train.inference import make_obs_and_forward
-from src.train.model import DEFAULT_ARCH, make_model
+from src.train.model import DEFAULT_ARCH, make_model, with_canonical
 from src.train.optim import count_params, make_optimizer
 from src.train.reporter import MetricsReporter
 from src.train.train_bc import train_epochs
@@ -60,6 +60,7 @@ class ModelServer:
       self.hparams = ckpt.hparams
     else:
       log.info("starting with random initialization")
+      self.hparams = with_canonical(self.hparams)
       self.model = make_model(arch, jax.random.key(0), **self.hparams)
 
     self._obs_and_forward = make_obs_and_forward(self.model)
@@ -283,7 +284,10 @@ class ModelServer:
     path = Path(path)
     if not path.exists():
       raise FileNotFoundError(f"Checkpoint not found: {path}")
-    self.model = load_model_weights(path, arch=self.arch)
+    # The hparams are the file's: a later save writes them beside the weights.
+    ckpt = load_checkpoint(path, arch=self.arch)
+    self.model = ckpt.model
+    self.hparams = ckpt.hparams
     self._rebind_forward()
     log.info("checkpoint reloaded: %s", path)
 
