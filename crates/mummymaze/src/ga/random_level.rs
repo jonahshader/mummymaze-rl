@@ -27,39 +27,53 @@ pub struct RandomLevelConfig {
     pub trap2_prob: f64,
     /// Probability of a gate+key pair.
     pub gate_prob: f64,
-    /// Probability of flip (red mummies = horizontal-first).
+    /// Probability of flip (red mummies = horizontal-first). 0 in
+    /// `for_grid_size`: see there.
     pub flip_prob: f64,
     /// Maximum BFS solve attempts before giving up on one candidate.
     pub max_attempts: usize,
 }
 
 impl RandomLevelConfig {
-    /// Priors matching the real levels (`mazes/*.dat`) of one grid size.
+    /// Priors matching the real levels (`mazes/*.dat`) of one grid size, as a
+    /// model sees them: `flip=false` only.
     ///
     /// Rates are those of the real levels deduplicated under dihedral symmetry
-    /// (`canonical_fingerprint`), measured 2026-12-07. `wall_density` is the mean
-    /// of the horizontal and vertical interior wall densities; `trap1_prob` is the
-    /// rate of levels with at least one trap, and `trap2_prob` the rate of two
-    /// traps among those.
+    /// (`canonical_fingerprint`), measured 2026-12-07. `flip_prob` is 0: a
+    /// `flip=true` level is its transpose with `flip=false`, which is how the
+    /// policy network is shown it (`CanonicalPolicy`), and a `flip=true` level
+    /// with a gate has no transpose, so the generator makes neither. The wall
+    /// columns are measured with the real `flip=true` levels transposed
+    /// (2026-12-08), which exchanges their horizontal and vertical walls; in
+    /// the levels' own frames they were 0.235 / 0.249, 0.242 / 0.244 and
+    /// 0.211 / 0.210. `wall_density` is the mean of the two columns, which a
+    /// transpose leaves as it was; `trap1_prob` is the rate of levels with at
+    /// least one trap, and `trap2_prob` the rate of two traps among those.
     ///
-    /// | grid | walls h / v   | mummy2 | scorpion | >=1 trap | 2 traps | gate  | red   |
-    /// |------|---------------|--------|----------|----------|---------|-------|-------|
-    /// | 6    | 0.235 / 0.249 | 0.299  | 0.281    | 0.537    | 0.100   | 0.424 | 0.264 |
-    /// | 8    | 0.242 / 0.244 | 0.386  | 0.330    | 0.625    | 0.121   | 0.430 | 0.345 |
-    /// | 10   | 0.211 / 0.210 | 0.330  | 0.373    | 0.631    | 0.164   | 0.460 | 0.341 |
+    /// | grid | walls h / v   | mummy2 | scorpion | >=1 trap | 2 traps | gate  |
+    /// |------|---------------|--------|----------|----------|---------|-------|
+    /// | 6    | 0.229 / 0.255 | 0.299  | 0.281    | 0.537    | 0.100   | 0.424 |
+    /// | 8    | 0.239 / 0.247 | 0.386  | 0.330    | 0.625    | 0.121   | 0.430 |
+    /// | 10   | 0.210 / 0.211 | 0.330  | 0.373    | 0.631    | 0.164   | 0.460 |
+    ///
+    /// The real levels have red mummies (`flip=true`) in 0.264, 0.345 and 0.341
+    /// of levels, none of them with a gate.
     ///
     /// `generate_random_solvable` draws the composition once and retries only the
     /// layout, so the solvability filter does not skew these rates: the levels it
-    /// returns are within 0.012 of every column (measured 2026-12-07 on 5,000 gs=6
-    /// and 2,000 each gs=8 and gs=10 levels, `tests::report_returned_rates`).
+    /// returns are within 0.012 of every column but the walls (measured
+    /// 2026-12-07 on 5,000 gs=6 and 2,000 each gs=8 and gs=10 levels,
+    /// `tests::report_returned_rates`). It draws horizontal and vertical walls at
+    /// the one `wall_density`, so at gs=6 it returns about 0.013 more horizontal
+    /// and 0.013 fewer vertical walls than the real levels have.
     ///
     /// Grid sizes other than 6, 8 and 10 get the gs=10 priors.
     pub fn for_grid_size(grid_size: i32) -> Self {
-        let (wall_density, mummy2_prob, scorpion_prob, trap1_prob, two_traps, gate_prob, flip_prob) =
+        let (wall_density, mummy2_prob, scorpion_prob, trap1_prob, two_traps, gate_prob) =
             match grid_size {
-                6 => (0.242, 0.299, 0.281, 0.537, 0.100, 0.424, 0.264),
-                8 => (0.243, 0.386, 0.330, 0.625, 0.121, 0.430, 0.345),
-                _ => (0.2105, 0.330, 0.373, 0.631, 0.164, 0.460, 0.341),
+                6 => (0.242, 0.299, 0.281, 0.537, 0.100, 0.424),
+                8 => (0.243, 0.386, 0.330, 0.625, 0.121, 0.430),
+                _ => (0.2105, 0.330, 0.373, 0.631, 0.164, 0.460),
             };
         Self {
             grid_size,
@@ -69,7 +83,7 @@ impl RandomLevelConfig {
             trap1_prob,
             trap2_prob: two_traps / trap1_prob,
             gate_prob,
-            flip_prob,
+            flip_prob: 0.0,
             max_attempts: 1000,
         }
     }
@@ -362,10 +376,11 @@ mod tests {
             .collect()
     }
 
+    /// The real levels with the `flip=true` ones transposed, so none is red.
     const REAL: [(i32, [f64; 8]); 3] = [
-        (6, [0.235, 0.249, 0.299, 0.281, 0.537, 0.100, 0.424, 0.264]),
-        (8, [0.242, 0.244, 0.386, 0.330, 0.625, 0.121, 0.430, 0.345]),
-        (10, [0.211, 0.210, 0.330, 0.373, 0.631, 0.164, 0.460, 0.341]),
+        (6, [0.229, 0.255, 0.299, 0.281, 0.537, 0.100, 0.424, 0.0]),
+        (8, [0.239, 0.247, 0.386, 0.330, 0.625, 0.121, 0.430, 0.0]),
+        (10, [0.210, 0.211, 0.330, 0.373, 0.631, 0.164, 0.460, 0.0]),
     ];
 
     #[test]
@@ -390,6 +405,19 @@ mod tests {
         for i in 0..8 {
             assert!((got[i] - real[i]).abs() < 0.04, "column {i}: {} vs {}", got[i], real[i]);
         }
+        assert!(levels.iter().all(|l| !l.flip));
+    }
+
+    /// The priors make no `flip=true` level at any grid size; asking for them does.
+    #[test]
+    fn priors_make_no_flip_level() {
+        for gs in [6, 8, 10] {
+            let config = RandomLevelConfig::for_grid_size(gs);
+            assert_eq!(config.flip_prob, 0.0);
+            assert!(generate(&config, 200, 7).iter().all(|l| !l.flip));
+        }
+        let red = RandomLevelConfig { flip_prob: 1.0, ..RandomLevelConfig::for_grid_size(6) };
+        assert!(generate(&red, 50, 7).iter().all(|l| l.flip));
     }
 
     /// Prints the rates of the levels the generator returns against the real

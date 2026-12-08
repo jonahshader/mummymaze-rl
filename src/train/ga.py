@@ -23,6 +23,7 @@ import mummymaze_rust
 import numpy as np
 from jaxtyping import Array, Float, Int
 
+from src.env.canonical import canonical_level, require_canonicalizable
 from src.env.level_load import exit_cell
 from src.env.obs import observe
 from src.env.types import LevelData
@@ -37,7 +38,12 @@ from src.train.wire import next_power_of_2, state_tuples_to_env_states
 
 
 def level_to_level_data(level: mummymaze_rust.Level) -> tuple[int, LevelData]:
-  """Convert a Rust Level to a JAX LevelData for observation building."""
+  """Convert a Rust Level to a JAX LevelData for observation building.
+
+  Raises ValueError for a `flip=True` level with a gate
+  (`require_canonicalizable`).
+  """
+  require_canonicalizable(level)
   d = level.to_dict()
   gs = d["grid_size"]
   n = gs
@@ -339,6 +345,18 @@ def _stack_level_data(levels: list[mummymaze_rust.Level]) -> LevelData:
   return LevelData(**{name: stack(name) for name in arrays[0]})
 
 
+def _flip_false_seeds(levels: list[mummymaze_rust.Level]) -> list[mummymaze_rust.Level]:
+  """GA seeds with each `flip=True` one replaced by its `flip=False` transpose.
+
+  A GA seeded from real levels has both kinds among its parents, and
+  crossover would then pair one parent's `flip=True` with the other's gate,
+  a level that cannot be canonicalized. With every seed `flip=False` no
+  operator makes a `flip=True` level. Raises ValueError for a `flip=True`
+  seed with a gate.
+  """
+  return [canonical_level(lev)[0] for lev in levels]
+
+
 # ---------------------------------------------------------------------------
 # GA generation result
 # ---------------------------------------------------------------------------
@@ -419,7 +437,10 @@ def run_ga(
   """Run a GA round with in-process policy evaluation.
 
   Args:
-    seed_levels: Initial population of levels.
+    seed_levels: Initial population of levels. A `flip=True` one is taken
+      as its `flip=False` transpose, so every level the GA makes is
+      `flip=False` (mutation never toggles `flip`, and crossover takes it
+      from a parent).
     obs_and_forward: JIT'd closure for per-level inference (legacy).
     model: Equinox model for batched inference (preferred over obs_and_forward).
     grid_size: Grid size for batched inference (only used with model).
@@ -462,6 +483,7 @@ def run_ga(
     )
 
   # --- Evaluate seed levels ---
+  seed_levels = _flip_false_seeds(seed_levels)
   _status(f"Evaluating {len(seed_levels)} seed levels...")
   evals = mummymaze_rust.ga_evaluate_batch(seed_levels, fitness_expr=fitness_expr)
 
@@ -676,6 +698,9 @@ def run_multi_ga(
   level. `per_run_seeds` starts each run from its own levels, such as the
   population a previous call returned; `seed_levels` are then dealt out on
   top of them, and each run keeps its best `pop_size`.
+
+  Every level it makes is `flip=False`: a `flip=True` seed is taken as its
+  transpose, as in `run_ga`.
   """
   if per_run_fitness_exprs is not None and len(per_run_fitness_exprs) != n_runs:
     raise ValueError("per_run_fitness_exprs needs one expression per run")
@@ -707,9 +732,9 @@ def run_multi_ga(
 
   # --- Distribute seeds across runs (round-robin, on top of any given) ---
   run_seeds: list[list[mummymaze_rust.Level]] = [
-    list(seeds) for seeds in (per_run_seeds or [[] for _ in range(n_runs)])
+    _flip_false_seeds(seeds) for seeds in (per_run_seeds or [[] for _ in range(n_runs)])
   ]
-  for i, lev in enumerate(seed_levels):
+  for i, lev in enumerate(_flip_false_seeds(seed_levels)):
     run_seeds[i % n_runs].append(lev)
 
   # Pad each run to pop_size by mutating its own seeds

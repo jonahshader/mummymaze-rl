@@ -689,7 +689,8 @@ fn best_actions_for_levels(py: Python<'_>, levels: Vec<PyRef<'_, PyLevel>>) -> P
 ///     w_wall, w_move_entity, w_move_player, w_add_entity, w_remove_entity,
 ///     w_move_exit, w_move_gate, w_add_gate, w_remove_gate, w_flip: relative
 ///         mutation weights; w_add_gate / w_remove_gate add or remove a
-///         gate+key pair, w_flip toggles red and white mummies
+///         gate+key pair, w_flip toggles red and white mummies (0 by
+///         default: a `flip=True` level with a gate cannot be canonicalized)
 ///     extra_wall_prob: probability of an extra wall flip after the primary mutation
 ///
 /// Returns a new mutated Level.
@@ -697,7 +698,7 @@ fn best_actions_for_levels(py: Python<'_>, levels: Vec<PyRef<'_, PyLevel>>) -> P
 #[pyo3(signature = (level, seed, w_wall=5.0, w_move_entity=3.0, w_move_player=2.0,
                     w_add_entity=1.0, w_remove_entity=1.0, w_move_exit=1.0,
                     w_move_gate=1.0, w_add_gate=0.5, w_remove_gate=0.5,
-                    w_flip=0.5, extra_wall_prob=0.3))]
+                    w_flip=0.0, extra_wall_prob=0.3))]
 fn mutate(
     level: &PyLevel,
     seed: u64,
@@ -744,7 +745,7 @@ fn mutate(
 #[pyo3(signature = (levels, base_seed, w_wall=5.0, w_move_entity=3.0, w_move_player=2.0,
                     w_add_entity=1.0, w_remove_entity=1.0, w_move_exit=1.0,
                     w_move_gate=1.0, w_add_gate=0.5, w_remove_gate=0.5,
-                    w_flip=0.5, extra_wall_prob=0.3))]
+                    w_flip=0.0, extra_wall_prob=0.3))]
 fn mutate_batch(
     py: Python<'_>,
     levels: Vec<PyRef<'_, PyLevel>>,
@@ -992,7 +993,7 @@ fn replay_actions(py: Python<'_>, level: &PyLevel, actions: Vec<u32>) -> PyResul
 ///     trap1_prob: Probability of at least one trap.
 ///     trap2_prob: Probability of a second trap, given a first.
 ///     gate_prob: Probability of a gate+key pair.
-///     flip_prob: Probability of red mummies.
+///     flip_prob: Probability of red mummies (`flip=True`); 0 when omitted.
 ///
 /// Returns a list of `count` solvable Level objects.
 #[pyfunction]

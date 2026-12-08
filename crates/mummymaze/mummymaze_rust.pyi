@@ -173,7 +173,7 @@ def mutate(
   w_move_gate: float = 1.0,
   w_add_gate: float = 0.5,
   w_remove_gate: float = 0.5,
-  w_flip: float = 0.5,
+  w_flip: float = 0.0,
   extra_wall_prob: float = 0.3,
 ) -> Level: ...
 def mutate_batch(
@@ -188,7 +188,7 @@ def mutate_batch(
   w_move_gate: float = 1.0,
   w_add_gate: float = 0.5,
   w_remove_gate: float = 0.5,
-  w_flip: float = 0.5,
+  w_flip: float = 0.0,
   extra_wall_prob: float = 0.3,
 ) -> list[Level]: ...
 def ga_crossover(

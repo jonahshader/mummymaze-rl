@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import mummymaze_rust
 import numpy as np
 
+from src.env.canonical import require_canonicalizable
 from src.env.level_bank import AXIS_PRESERVING_SYMS, LevelBank
 from src.env.level_load import exit_cell
 from src.env.types import MAX_MUMMIES, MAX_SCORPIONS, MAX_TRAPS
@@ -70,7 +71,13 @@ def solve_levels(
 def _level_to_bank_arrays(
   level: mummymaze_rust.Level,
 ) -> dict[str, np.ndarray | bool | int]:
-  """Convert a Rust Level to numpy arrays matching LevelBank fields."""
+  """Convert a Rust Level to numpy arrays matching LevelBank fields.
+
+  Raises ValueError for a `flip=True` level with a gate
+  (`require_canonicalizable`): this is where a level enters the dataset and
+  the GA's batched evaluation.
+  """
+  require_canonicalizable(level)
   d = level.to_dict()
   n = d["grid_size"]
 
@@ -190,9 +197,16 @@ def augment_dataset(
 
   If dihedral_augment is True, each new level is expanded with its
   `dihedral_variants` before solving and merging.
+
+  Raises ValueError if any level is `flip=True` with a gate
+  (`require_canonicalizable`).
   """
   if not new_levels:
     return base
+  # Before solving: BFS leaves out a level it cannot solve, and a level that
+  # cannot be canonicalized should stop the run whether it is solvable or not.
+  for lev in new_levels:
+    require_canonicalizable(lev)
 
   if dihedral_augment:
     expanded = list(new_levels)

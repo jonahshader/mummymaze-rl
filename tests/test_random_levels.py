@@ -1,8 +1,22 @@
 """Tests for random solvable level generation."""
 
-import mummymaze_rust
+from pathlib import Path
 
+import jax
+import mummymaze_rust
+import pytest
+
+from src.env.canonical import require_canonicalizable
+from src.train.augment import _level_to_bank_arrays, augment_dataset
 from src.train.curriculum_loop import round_seeds
+from src.train.dataset import load_bc_dataset
+from src.train.ga import (
+  compute_policy_win_probs_batched,
+  level_to_level_data,
+  run_ga,
+  run_multi_ga,
+)
+from src.train.model import make_model
 from src.train.seeds import derive_seed
 
 
@@ -85,14 +99,14 @@ def test_generate_random_solvable_default_priors_follow_grid_size():
   """Omitted probabilities take the real levels' rates for the grid size.
 
   The real rates are in `RandomLevelConfig::for_grid_size` (random_level.rs);
-  gs=6 has a gate in 0.424 of levels and red mummies in 0.264, gs=10 a
-  scorpion in 0.373.
+  gs=6 has a gate in 0.424 of levels, gs=10 a scorpion in 0.373. No level
+  is `flip=True`, though 0.264 of the real gs=6 levels are: the model sees
+  those transposed, as `flip=False` levels.
   """
   gs6 = mummymaze_rust.generate_random_solvable(1000, grid_size=6, seed=5)
   n_gate = sum(lev.has_gate for lev in gs6)
-  n_red = sum(lev.flip for lev in gs6)
   assert abs(n_gate / 1000 - 0.424) < 0.06, n_gate
-  assert abs(n_red / 1000 - 0.264) < 0.06, n_red
+  assert not any(lev.flip for lev in gs6)
 
   gs10 = mummymaze_rust.generate_random_solvable(500, grid_size=10, seed=5)
   n_scorpion = sum(lev.to_dict()["scorpion"] is not None for lev in gs10)
@@ -174,3 +188,105 @@ def test_derived_seeds_are_distinct_and_repeatable():
   assert round_seeds(3, 5) == round_seeds(3, 5)
   # What `seed + round` gave the same seed to
   assert round_seeds(0, 1) != round_seeds(1, 0)
+
+
+def test_random_levels_and_the_ga_make_no_flip_level():
+  """500 random gs=6 levels and a short multi-GA hold no `flip=True` level:
+  not in what the GA returns, nor in any population on the way."""
+  levels = mummymaze_rust.generate_random_solvable(500, grid_size=6, seed=11)
+  assert len(levels) == 500
+  assert not any(lev.flip for lev in levels)
+  assert any(lev.has_gate for lev in levels)
+
+  # Mutation at the default weights, which is what `run_ga` and
+  # `run_multi_ga` use: they do not pass `w_flip`.
+  mutated = levels
+  for step in range(5):
+    mutated = mummymaze_rust.mutate_batch(mutated, step)
+    assert not any(lev.flip for lev in mutated)
+
+  result = run_multi_ga(
+    4,
+    levels[:64],
+    model=make_model("cnn", jax.random.key(0)),
+    grid_size=6,
+    pop_size=8,
+    generations=3,
+    fitness_expr="-abs(log_policy_win_prob - (-0.3))",
+    seed=0,
+  )
+  made = [ind.level for ind in result.best_per_run]
+  made += [ind.level for pop in result.populations for ind in pop]
+  assert len(result.best_per_run) == 4 and all(result.populations)
+  assert not any(lev.flip for lev in made)
+
+
+def test_a_ga_seeded_with_real_levels_makes_no_flip_level():
+  """Real seeds are of both kinds, and crossover between a `flip=True` level
+  and one with a gate would make a level that cannot be canonicalized. The
+  GAs take a `flip=True` seed as its transpose instead."""
+  red = mummymaze_rust.parse_file("mazes/B-3.dat")[:16]
+  gated = mummymaze_rust.parse_file("mazes/B-18.dat")[:16]
+  assert all(lev.flip and not lev.has_gate for lev in red)
+  assert all(lev.has_gate and not lev.flip for lev in gated)
+  model = make_model("cnn", jax.random.key(0))
+  expr = "-abs(log_policy_win_prob - (-0.3))"
+
+  population, _ = run_ga(
+    red + gated,
+    model=model,
+    grid_size=6,
+    pop_size=32,
+    generations=4,
+    crossover_rate=0.8,
+    fitness_expr=expr,
+    seed=0,
+  )
+  assert population and not any(ind.level.flip for ind in population)
+
+  result = run_multi_ga(
+    2,
+    red + gated,
+    model=model,
+    grid_size=6,
+    pop_size=16,
+    generations=4,
+    crossover_rate=0.8,
+    fitness_expr=expr,
+    seed=0,
+  )
+  made = [ind.level for pop in result.populations for ind in pop]
+  assert made and not any(lev.flip for lev in made)
+  assert any(lev.has_gate for lev in made)
+
+
+def test_a_flip_level_with_a_gate_is_refused():
+  """Where a level becomes model input or training data, one that cannot be
+  canonicalized raises; a red level without a gate and a white one with a
+  gate pass."""
+  gated = mummymaze_rust.generate_random_solvable(
+    1, grid_size=6, seed=2, gate_prob=1.0
+  )[0]
+  assert gated.has_gate and not gated.flip
+  red_gated_dict = gated.to_dict()
+  red_gated_dict["flip"] = True
+  red_gated = mummymaze_rust.Level.from_dict(red_gated_dict)
+  assert red_gated.has_gate and red_gated.flip
+  red = mummymaze_rust.generate_random_solvable(
+    1, grid_size=6, seed=2, gate_prob=0.0, flip_prob=1.0
+  )[0]
+  assert red.flip and not red.has_gate
+
+  for fn in (level_to_level_data, _level_to_bank_arrays, require_canonicalizable):
+    fn(gated)
+    fn(red)
+    with pytest.raises(ValueError, match="cannot be canonicalized"):
+      fn(red_gated)
+
+  model = make_model("cnn", jax.random.key(0))
+  with pytest.raises(ValueError, match="cannot be canonicalized"):
+    compute_policy_win_probs_batched([gated, red_gated], model, 6)
+  real = load_bc_dataset(Path("mazes"))[0][6]
+  with pytest.raises(ValueError, match="cannot be canonicalized"):
+    augment_dataset({6: real}, [gated, red_gated])
+  assert augment_dataset({6: real}, [gated, red])[6].n_levels == real.n_levels + 2

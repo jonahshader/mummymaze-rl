@@ -35,11 +35,26 @@ def canonical_level(level: mummymaze_rust.Level) -> tuple[mummymaze_rust.Level, 
   When it was, a state of `level` is `transpose_states` of it on the result,
   and an action `a` there is `TRANSPOSE_ACTIONS[a]`.
   """
+  require_canonicalizable(level)
   if not level.flip:
     return level, False
-  if level.has_gate:
-    raise ValueError("a flip level with a gate has no transpose: the gate cannot turn")
   return level.apply_dihedral(_TRANSPOSE), True
+
+
+def require_canonicalizable(level: mummymaze_rust.Level) -> None:
+  """Raise ValueError for a `flip=True` level with a gate.
+
+  Called wherever a level becomes model input or training data. Such a
+  level cannot be canonicalized: a `CanonicalPolicy` would transpose its gate
+  channel into a gate on a south edge, which means nothing. No real level is
+  one and the GA no longer makes them; a run's JSONL from before 2026-12-08
+  can hold some.
+  """
+  if level.flip and level.has_gate:
+    raise ValueError(
+      "a flip=True level with a gate cannot be canonicalized: its transpose "
+      "would need a gate on a south edge, which no level can hold"
+    )
 
 
 def transpose_states(state_tuples: Int[np.ndarray, "n 12"]) -> Int[np.ndarray, "n 12"]:

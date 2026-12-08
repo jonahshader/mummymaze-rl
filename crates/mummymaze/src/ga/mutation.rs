@@ -605,7 +605,7 @@ mod tests {
             ..RandomLevelConfig::for_grid_size(6)
         };
         let mut level = generate_random_solvable(&mut StdRng::seed_from_u64(0), &config).unwrap();
-        let ga = GaConfig::default();
+        let ga = GaConfig { w_flip: 0.5, ..GaConfig::default() };
         let mut rng = StdRng::seed_from_u64(2);
         let mut seen = HashSet::new();
         for _ in 0..20_000 {
@@ -613,6 +613,38 @@ mod tests {
             seen.insert((level.has_mummy2, level.has_scorpion, level.trap_count, level.has_gate, level.flip));
         }
         assert_eq!(seen.len(), 2 * 2 * 3 * 2 * 2, "seen: {seen:?}");
+    }
+
+    /// At the default weights mutation and crossover keep `flip=false` levels
+    /// `flip=false`, in every crossover mode, and still reach every other
+    /// composition.
+    #[test]
+    fn defaults_never_make_a_flip_level() {
+        use crate::ga::crossover::crossover;
+        use crate::ga::CrossoverMode;
+        let ga = GaConfig::default();
+        assert_eq!(ga.w_flip, 0.0);
+        let mut rng = StdRng::seed_from_u64(4);
+        let mut pop = seed_levels(6, 20);
+        assert!(pop.iter().all(|l| !l.flip));
+        let modes = [
+            CrossoverMode::SwapEntities, CrossoverMode::Region,
+            CrossoverMode::WallPatch, CrossoverMode::FeatureLevel,
+        ];
+        let mut seen = HashSet::new();
+        for step in 0..5_000 {
+            let i = step % pop.len();
+            let j = (step * 7 + 3) % pop.len();
+            let child = if step % 4 == 0 {
+                crossover(&pop[i], &pop[j], &mut rng, modes[(step / 4) % modes.len()])
+            } else {
+                mutate_with_config(&pop[i], &mut rng, &ga)
+            };
+            assert!(!child.flip, "step {step}");
+            seen.insert((child.has_mummy2, child.has_scorpion, child.trap_count, child.has_gate));
+            pop[i] = child;
+        }
+        assert_eq!(seen.len(), 2 * 2 * 3 * 2, "seen: {seen:?}");
     }
 
     /// Each new weight alone selects its operator.

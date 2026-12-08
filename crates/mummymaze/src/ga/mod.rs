@@ -96,7 +96,8 @@ pub struct GaConfig {
     pub w_add_gate: f64,
     /// Remove the gate+key pair.
     pub w_remove_gate: f64,
-    /// Toggle red and white mummies.
+    /// Toggle red and white mummies. 0 by default: the GA makes `flip=false`
+    /// levels only (`RandomLevelConfig::for_grid_size`).
     pub w_flip: f64,
     /// Probability of an extra wall mutation after the primary mutation.
     pub extra_wall_prob: f64,
@@ -125,7 +126,7 @@ impl Default for GaConfig {
             w_move_gate: 1.0,
             w_add_gate: 0.5,
             w_remove_gate: 0.5,
-            w_flip: 0.5,
+            w_flip: 0.0,
             extra_wall_prob: 0.3,
             fitness_expr: fitness::PRESET_DEFAULT.to_string(),
             eval_batch_size: 4096,
