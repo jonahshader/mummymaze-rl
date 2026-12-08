@@ -34,9 +34,8 @@ import jax.numpy as jnp
 import mummymaze_rust
 import numpy as np
 from jaxtyping import Array, Float
-from scipy.special import softmax
-
 from src.train.dataset import BCDataset, make_batch_obs
+from src.train.legal_actions import legal_action_masks, masked_policy_probs
 
 # States per forward chunk. Every chunk has this size, the last one padded,
 # so the forward compiles once.
@@ -109,13 +108,16 @@ class LevelLambdas:
     self.levels: list[mummymaze_rust.Level] = []
     self._counts: list[int] = []  # per level, its number of rows
     # Per call of `add`: the new levels' rows, in level order, and their
-    # state tuples and observations.
+    # state tuples, legal actions and observations.
     self._rows: list[np.ndarray] = []
     self._tuples: list[np.ndarray] = []
+    self._legal: list[np.ndarray] = []
     self._obs: list[jax.Array] = []
     # The same concatenated, with the level offsets and the observations
     # padded to whole chunks; rebuilt after `add`.
-    self._flat: tuple[np.ndarray, np.ndarray, list[int], jax.Array] | None = None
+    self._flat: (
+      tuple[np.ndarray, np.ndarray, np.ndarray, list[int], jax.Array] | None
+    ) = None
     # Levels whose λ the last call of `lambdas` could not solve
     self.n_unsolved = 0
 
@@ -167,30 +169,35 @@ class LevelLambdas:
     self._counts.extend(counts.tolist())
     self._rows.append(rows)
     self._tuples.append(tuples)
+    self._legal.append(
+      legal_action_masks(levels, tuples, [0, *np.cumsum(counts).tolist()])
+    )
     self._obs.append(obs)
     self._flat = None
 
-  def _concat(self) -> tuple[np.ndarray, np.ndarray, list[int], jax.Array]:
+  def _concat(
+    self,
+  ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[int], jax.Array]:
     if self._flat is None:
       if not self._rows:
         raise ValueError("no levels added")
       rows = np.concatenate(self._rows)
       tuples = np.concatenate(self._tuples).astype(np.int32)
+      legal = np.concatenate(self._legal)
       offsets = [0, *np.cumsum(self._counts).tolist()]
       obs = jnp.concatenate(self._obs)
       pad = -len(rows) % _CHUNK
       obs = jnp.concatenate([obs, jnp.zeros((pad, *obs.shape[1:]), obs.dtype)])
-      self._flat = (rows, tuples, offsets, obs)
+      self._flat = (rows, tuples, legal, offsets, obs)
     return self._flat
 
   def lambdas(self, model: eqx.Module) -> np.ndarray:
     """Raw λ under `model`'s policy for every row of `rows`.
 
-    The policy is the softmax of the logits, as the win-probability
-    evaluation uses: the Rust chain renormalizes it over each state's
-    moves.
+    The policy is the softmax of the logits over each state's legal
+    actions, as the win-probability evaluation uses (`legal_actions.py`).
     """
-    rows, tuples, offsets, obs = self._concat()
+    rows, tuples, legal, offsets, obs = self._concat()
     forward = _forward_fn()
     logits = np.concatenate(
       [
@@ -198,7 +205,7 @@ class LevelLambdas:
         for s in range(0, obs.shape[0], _CHUNK)
       ]
     )[: len(rows)]
-    probs = softmax(logits, axis=-1).astype(np.float32)
+    probs = masked_policy_probs(logits, legal)
     _, lam = mummymaze_rust.solve_v_and_adjoint_batch(
       self.levels, tuples, probs, offsets
     )

@@ -26,6 +26,7 @@ import numpy as np
 
 from src.train.dataset import BCDataset, load_bc_dataset, make_batch_obs
 from src.train.eval import parse_rust_levels
+from src.train.legal_actions import legal_action_masks, masked_policy_probs
 from src.train.loss import cross_entropy_loss, top1_accuracy
 from src.train.markov_jax import (
   GraphSkeleton,
@@ -71,6 +72,7 @@ def make_evaluator(
   np.cumsum(counts, out=offsets[1:])
   sort_order = np.argsort(remapped, kind="stable")
   sorted_state_tuples = val_state_tuples_np[sort_order]
+  legal = legal_action_masks(val_rust_levels, sorted_state_tuples, offsets.tolist())
 
   def evaluate(model: eqx.Module) -> float:
     """Compute mean log10(win_prob) on validation levels via Rust Markov solver."""
@@ -82,10 +84,8 @@ def make_evaluator(
       logits_list.append(np.array(jax.vmap(model)(obs)))
     val_logits = np.concatenate(logits_list, axis=0)
 
-    # Stable softmax → probs
-    val_probs = np.exp(val_logits - val_logits.max(axis=-1, keepdims=True))
-    val_probs /= val_probs.sum(axis=-1, keepdims=True)
-    sorted_probs = val_probs[sort_order]
+    # Softmax over each state's legal actions
+    sorted_probs = masked_policy_probs(val_logits[sort_order], legal)
 
     win_probs = mummymaze_rust.policy_win_prob_batch(
       val_rust_levels, sorted_state_tuples, sorted_probs, offsets.tolist()

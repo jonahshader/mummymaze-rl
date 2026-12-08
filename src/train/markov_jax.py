@@ -41,15 +41,14 @@ import mummymaze_rust
 import numpy as np
 from jaxtyping import Array, Bool, Float, Int
 
+from src.train.legal_actions import ACTION_INDEX
+
 if TYPE_CHECKING:
   import equinox as eqx
 
   from src.env.level_bank import LevelBank
   from src.train.config import MakeObsFn
   from src.train.dataset import BCDataset
-
-_ACTION_MAP = {"N": 0, "S": 1, "E": 2, "W": 3, "wait": 4}
-
 
 # ---------------------------------------------------------------------------
 # Graph skeleton — pre-computed per level (numpy, not JAX)
@@ -98,7 +97,7 @@ def build_skeleton(level: mummymaze_rust.Level, bank_idx: int) -> GraphSkeleton:
   w_act: list[int] = []
 
   for src_idx, action_str, dst in edges_raw:
-    a = _ACTION_MAP[action_str]
+    a = ACTION_INDEX[action_str]
     action_mask[src_idx, a] = True
 
     if isinstance(dst, int):

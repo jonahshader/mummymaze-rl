@@ -13,6 +13,7 @@ import numpy as np
 from tqdm import tqdm
 
 from src.train.dataset import BCDataset, make_batch_obs
+from src.train.legal_actions import legal_action_masks, masked_policy_probs
 
 
 def compute_level_metrics(
@@ -153,8 +154,6 @@ def compute_markov_win_probs(
       obs = jit_make_obs[gs](ds.state_tuples[batch_idx], ds.level_idx[batch_idx])
       val_logits_list.append(np.array(jax.vmap(model)(obs)))
     val_logits = np.concatenate(val_logits_list, axis=0)
-    val_probs = np.exp(val_logits - val_logits.max(axis=-1, keepdims=True))
-    val_probs /= val_probs.sum(axis=-1, keepdims=True)
 
     val_state_tuples = np.asarray(ds.state_tuples, dtype=np.int32)[val_mask_np]
     val_level_idx = level_idx_np[val_mask_np]
@@ -172,11 +171,16 @@ def compute_markov_win_probs(
     # Sort states by remapped level index (required by batch solver)
     sort_order = np.argsort(remapped_idx, kind="stable")
     val_state_tuples = val_state_tuples[sort_order]
-    val_probs = val_probs[sort_order]
 
     level_keys = list(sources[gs])
     val_keys = [level_keys[i] for i in val_levels_sorted]
     rust_levels = parse_rust_levels(maze_dir, val_keys)
+
+    # The policy over each state's legal actions, as the GA's evaluation
+    # takes it (`legal_actions.py`). The lookup is under a second for the
+    # whole validation split.
+    legal = legal_action_masks(rust_levels, val_state_tuples, offsets.tolist())
+    val_probs = masked_policy_probs(val_logits[sort_order], legal)
 
     win_probs = mummymaze_rust.policy_win_prob_batch(
       rust_levels, val_state_tuples, val_probs, offsets.tolist()

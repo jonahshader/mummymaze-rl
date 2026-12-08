@@ -22,11 +22,11 @@ import jax.numpy as jnp
 import mummymaze_rust
 import numpy as np
 from jaxtyping import Array, Float, Int
-from scipy.special import softmax as scipy_softmax
 
 from src.env.level_load import exit_cell
 from src.env.obs import observe
 from src.env.types import LevelData
+from src.train.legal_actions import legal_action_mask, masked_policy_probs
 from src.train.wire import next_power_of_2, state_tuples_to_env_states
 
 
@@ -153,7 +153,8 @@ def compute_policy_win_probs(
 ) -> list[float]:
   """Compute policy win probability for each level (sequential per-level).
 
-  For batch inference across levels, use compute_policy_win_probs_batched.
+  The policy is the softmax over each state's legal actions, as in the
+  batched path. For batch inference across levels, use compute_policy_win_probs_batched.
   """
   # Build graphs and state arrays for all levels
   graphs = [mummymaze_rust.build_graph(lev) for lev in levels]
@@ -194,10 +195,9 @@ def compute_policy_win_probs(
       logits = obs_and_forward(gs, level_data, env_states)
       chunk_probs.append(np.array(logits[:chunk_n]))
 
-    probs = scipy_softmax(
-      np.concatenate(chunk_probs, axis=0) if len(chunk_probs) > 1 else chunk_probs[0],
-      axis=-1,
-    ).astype(np.float32)
+    probs = masked_policy_probs(
+      np.concatenate(chunk_probs, axis=0), legal_action_mask(graph)
+    )
 
     all_states_np.append(states_np)
     all_probs.append(probs)
@@ -254,7 +254,9 @@ def compute_policy_win_probs_batched(
 
   Concatenates every level's state tuples and runs obs + NN forward in
   chunks of exactly `batch_size`, the last one padded, over levels stacked
-  to a power-of-2 count. Rust Markov solve runs in parallel across levels.
+  to a power-of-2 count. The policy is the softmax over each state's legal
+  actions (`legal_actions.py`). Rust Markov solve runs in parallel across
+  levels.
   """
   if not levels:
     return []
@@ -264,6 +266,7 @@ def compute_policy_win_probs_batched(
 
   all_states: list[np.ndarray] = []
   all_level_idx: list[np.ndarray] = []
+  all_legal: list[np.ndarray] = []
   offsets = [0]
 
   for li, graph in enumerate(graphs):
@@ -275,6 +278,7 @@ def compute_policy_win_probs_batched(
     states_np = np.array([[int(x) for x in s] for s in state_tuples], dtype=np.int32)
     all_states.append(states_np)
     all_level_idx.append(np.full(n, li, dtype=np.int32))
+    all_legal.append(legal_action_mask(graph))
     offsets.append(offsets[-1] + n)
 
   if not all_states:
@@ -305,7 +309,7 @@ def compute_policy_win_probs_batched(
     logits_parts.append(np.array(logits))
 
   flat_logits = np.concatenate(logits_parts, axis=0)[:total]
-  flat_probs = scipy_softmax(flat_logits, axis=-1).astype(np.float32)
+  flat_probs = masked_policy_probs(flat_logits, np.concatenate(all_legal, axis=0))
 
   # Batch Markov solve (rayon-parallel in Rust)
   win_probs = mummymaze_rust.policy_win_prob_batch(
