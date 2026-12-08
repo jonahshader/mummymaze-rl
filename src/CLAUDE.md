@@ -3,7 +3,7 @@
 ## Layout
 
 - `game.py` — pure Python game engine (mutable, reference implementation)
-- `env/` — JAX port: immutable pytrees, jit/vmap compatible. `step.py` is the full turn pipeline (the core game logic), `mechanics.py` the wall, gate and enemy-movement rules, `obs.py` the 10-channel CNN observation, `env.py` the gymnax-style functional wrapper, and `level_load.py` / `level_bank.py` level loading and batched storage.
+- `env/` — JAX port: immutable pytrees, jit/vmap compatible. `step.py` is the full turn pipeline (the core game logic), `mechanics.py` the wall, gate and enemy-movement rules, `obs.py` the 10-channel CNN observation, `env.py` the gymnax-style functional wrapper, `level_load.py` / `level_bank.py` level loading and batched storage, and `canonical.py` a `flip=True` level as its `flip=False` transpose.
 - `train/` — training. What holds it together:
   - One entry point, `python -m src.train config/foo.py --key=val`. A config is a `.py` file that is `exec()`'d, plus `--key=value` overrides (`configurator.py`, nanoGPT-style).
   - Every mode runs `setup_training()` (`session.py`) then `training_loop(inner_stop, outer_stop, on_round_end)` (`loop.py`). BC is one round; adversarial training is several rounds with a GA callback as `on_round_end` (`adversarial_loop.py`). Stop conditions are combinators in `stopping.py`.
