@@ -378,6 +378,8 @@ def curriculum_loop(
     # --- GA: one fitness expression per run, and what carries over ---
     fitness_expr = f"-abs(log_policy_win_prob - ({target_log_wp}))"
     run_exprs: list[str] | None = None
+    # Each run's (solution length, state count) target, when it has one
+    targets: list[tuple[int, int]] | None = None
     if ga_structure_weight > 0:
       real_train = real_levels(real_sources, bank.train_indices, maze_dir)
       # Of the solvable ones: BFS evaluation leaves out the others.
@@ -394,6 +396,17 @@ def curriculum_loop(
         + f" + abs(log(n_states / {n_st})))"
         for bfs, n_st in targets
       ]
+      if checkpoint_dir is not None:
+        (checkpoint_dir / "ga_targets.json").write_text(
+          json.dumps(
+            [
+              {"run": i, "bfs_moves": bfs, "n_states": n_st}
+              for i, (bfs, n_st) in enumerate(targets)
+            ],
+            indent=2,
+          )
+          + "\n"
+        )
     carried: list[list[mummymaze_rust.Level]] | None = None
     # The fingerprints of every level returned so far, and each run's
     # returned levels as `level_vector`s
@@ -403,10 +416,11 @@ def curriculum_loop(
     def run_ga(
       round_idx: int | None,
       on_generation: Callable[[MultiGAGenerationResult], None],
-    ) -> tuple[list[Individual], list[int]]:
+    ) -> tuple[list[Individual], list[int], list[int]]:
       """One multi-GA: the levels it returns, at most one per run and none
-      seen before, and each returned level's distance from the nearest level
-      its run returned before (for the runs that had returned one)."""
+      seen before, the run that returned each, and each returned level's
+      distance from the nearest level its run returned before (for the runs
+      that had returned one)."""
       nonlocal carried
       random_seed, ga_seed = round_seeds(seed, round_idx)
       seed_levels = mummymaze_rust.generate_random_solvable(
@@ -431,7 +445,10 @@ def curriculum_loop(
       # An interrupted GA's levels are not the round's levels: discard them.
       check_stop()
       if not ga_carry_over:
-        return result.best_per_run, []
+        # A run has a best level exactly when its population is not empty.
+        runs = [i for i, pop in enumerate(result.populations) if pop]
+        assert len(runs) == len(result.best_per_run)
+        return result.best_per_run, runs, []
       carried = [[ind.level for ind in pop] for pop in result.populations]
       # A run that carries over can return a level it returned before, or a
       # small edit of one: take each run's best level that qualifies.
@@ -442,7 +459,8 @@ def curriculum_loop(
         # A run with no level far enough from its earlier ones holds a
         # cluster around them: it starts the next round from random levels.
         carried = [c if p is not None else [] for c, p in zip(carried, picks)]
-      return [p for p in picks if p is not None], distances
+      returning = [(i, p) for i, p in enumerate(picks) if p is not None]
+      return [p for _, p in returning], [i for i, _ in returning], distances
 
     def split_holdout(
       levels: list[mummymaze_rust.Level],
@@ -460,10 +478,11 @@ def curriculum_loop(
     # --- Initial levels: GA-generated when resuming, random otherwise ---
     emit({"type": "phase", "round": None, "phase": "initial_levels"})
     initial_stats: dict[str, float] | None = None
+    initial_runs: list[int] | None = None
     if checkpoint is not None:
       # Warm model — go straight to GA for initial level generation
       print("\nResuming from checkpoint — running multi-GA for initial levels...")
-      individuals, _ = run_ga(None, ga_generation_fn(None))
+      individuals, initial_runs, _ = run_ga(None, ga_generation_fn(None))
       initial_levels = [ind.level for ind in individuals]
       initial_stats = _ga_stats(individuals)
       print(f"  Multi-GA: {len(initial_levels)} levels")
@@ -489,7 +508,7 @@ def curriculum_loop(
     if levels_dir:
       levels_dir.mkdir(parents=True, exist_ok=True)
       initial_path = levels_dir / "round_initial.jsonl"
-      _save_levels_jsonl(initial_path, initial_levels)
+      _save_levels_jsonl(initial_path, initial_levels, initial_runs, targets)
       print(f"  Saved {len(initial_levels)} levels to {initial_path}")
 
     emit(
@@ -678,7 +697,7 @@ def curriculum_loop(
 
       # Fresh random levels for the GA each round
       with timer("ga"):
-        individuals, distances = run_ga(round_idx, _on_gen)
+        individuals, round_runs, distances = run_ga(round_idx, _on_gen)
 
       round_levels = [ind.level for ind in individuals]
       ga_stats = _ga_stats(individuals)
@@ -704,7 +723,7 @@ def curriculum_loop(
       round_path: Path | None = None
       if round_levels and levels_dir:
         round_path = levels_dir / f"round_{round_idx:03d}.jsonl"
-        _save_levels_jsonl(round_path, round_levels)
+        _save_levels_jsonl(round_path, round_levels, round_runs, targets)
         print(f"  Saved {len(round_levels)} levels to {round_path}")
 
       # Log per-round timing
@@ -866,11 +885,27 @@ def epoch_train_mask(
 def _save_levels_jsonl(
   path: Path,
   levels: list[mummymaze_rust.Level],
+  runs: list[int] | None = None,
+  targets: list[tuple[int, int]] | None = None,
 ) -> None:
-  """Save levels as JSONL (one JSON-serialized level per line)."""
+  """Save levels as JSONL, one `Level.to_json()` per line.
+
+  With `runs`, the GA run that returned each level, each line also carries
+  it as `ga_run`, and with `targets` (one per run) that run's target as
+  `ga_target_bfs_moves` and `ga_target_n_states`. `Level.from_json` and the
+  viewer's `--levels` loader read such a line as the level, ignoring the
+  keys they do not know.
+  """
   with open(path, "w") as f:
-    for level in levels:
-      f.write(level.to_json() + "\n")
+    for i, level in enumerate(levels):
+      line = level.to_json()
+      if runs is not None:
+        extra: dict[str, int] = {"ga_run": runs[i]}
+        if targets is not None:
+          bfs, n_st = targets[runs[i]]
+          extra |= {"ga_target_bfs_moves": bfs, "ga_target_n_states": n_st}
+        line = json.dumps(json.loads(line) | extra, separators=(",", ":"))
+      f.write(line + "\n")
 
 
 def round_seeds(seed: int, round_idx: int | None) -> tuple[int, int]:

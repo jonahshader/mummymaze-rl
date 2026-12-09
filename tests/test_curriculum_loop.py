@@ -182,11 +182,23 @@ def test_events_and_level_files(tmp_path: Path) -> None:
 
   assert done == {"type": "done", "stopped": False, "rounds_completed": 2}
 
-  # Files: the levels the events carried, and a checkpoint per epoch.
-  saved = (tmp_path / "levels" / "round_000.jsonl").read_text().splitlines()
-  assert saved == end0["levels"]
-  initial = (tmp_path / "levels" / "round_initial.jsonl").read_text().splitlines()
-  assert initial == init["levels"]
+  # Files: the levels the events carried, each GA level with its run and
+  # the run's target, and a checkpoint per epoch.
+  saved = _saved_levels(tmp_path / "levels" / "round_000.jsonl")
+  assert [level for level, _ in saved] == end0["levels"]
+  targets = json.loads((tmp_path / "ga_targets.json").read_text())
+  assert [t["run"] for t in targets] == [0, 1, 2]
+  assert [run for _, run in saved] == [
+    {
+      "ga_run": t["run"],
+      "ga_target_bfs_moves": t["bfs_moves"],
+      "ga_target_n_states": t["n_states"],
+    }
+    for t in targets
+  ]
+  # Random levels have no run.
+  initial = _saved_levels(tmp_path / "levels" / "round_initial.jsonl")
+  assert initial == [(level, {}) for level in init["levels"]]
   config = json.loads((tmp_path / "curriculum_config.json").read_text())
   assert config["n_ga_runs"] == 3
   assert config["holdout_frac"] == 0.25
@@ -195,6 +207,52 @@ def test_events_and_level_files(tmp_path: Path) -> None:
     "epoch002",
     "epoch003",
     "epoch004",
+  ]
+
+
+RUN_KEYS = ("ga_run", "ga_target_bfs_moves", "ga_target_n_states")
+
+
+def _saved_levels(path: Path) -> list[tuple[str, dict[str, int]]]:
+  """A saved round's lines as (the level's `to_json()`, its run's keys).
+  Checks that `Level.from_json` reads each line, run keys and all, as the
+  level: the viewer's `--levels` loader parses lines with the same serde
+  `Level`, which ignores unknown keys."""
+  out = []
+  for line in path.read_text().splitlines():
+    d = json.loads(line)
+    run = {k: d.pop(k) for k in RUN_KEYS if k in d}
+    level = mummymaze_rust.Level.from_json(json.dumps(d, separators=(",", ":")))
+    assert level.to_json() == json.dumps(d, separators=(",", ":"))
+    assert mummymaze_rust.Level.from_json(line).to_json() == level.to_json()
+    out.append((level.to_json(), run))
+  return out
+
+
+def test_saved_runs_pair_levels_with_runs_when_some_return_nothing(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  """With run 1 returning nothing, round 0's file holds the levels of runs 0
+  and 2, each with its own run's target."""
+
+  def without_run_1(*args: object) -> tuple[list[Individual | None], list[int]]:
+    picks, distances = pick_returns(*args)  # type: ignore[arg-type]
+    return [None if i == 1 else p for i, p in enumerate(picks)], distances
+
+  monkeypatch.setattr("src.train.curriculum_loop.pick_returns", without_run_1)
+  events = _run(tmp_path, overrides={"n_rounds": 2, "max_epochs_per_round": 1})
+  end0 = next(e for e in events if e["type"] == "round_end")
+  assert end0["n_runs_returned"] == 2
+  saved = _saved_levels(tmp_path / "levels" / "round_000.jsonl")
+  assert [level for level, _ in saved] == end0["levels"]
+  targets = json.loads((tmp_path / "ga_targets.json").read_text())
+  assert [run for _, run in saved] == [
+    {
+      "ga_run": i,
+      "ga_target_bfs_moves": targets[i]["bfs_moves"],
+      "ga_target_n_states": targets[i]["n_states"],
+    }
+    for i in (0, 2)
   ]
 
 

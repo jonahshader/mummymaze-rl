@@ -85,7 +85,7 @@ The defaults of `curriculum_loop()`, of the script's flags and of the viewer's C
 - `src/train/lambda_weights.py` computes the optional λ state weights, aligned to the dataset's rows by passing each level's own rows to the Rust adjoint solve
 - `src/train/timer.py` has `SectionTimer`, whose per-section times are logged to wandb as `timing/*`
 - The Rust crate does level mutation and crossover, BFS solving, state graphs and Markov win probability
-- Each round's GA levels are saved as JSONL in `<checkpoint-dir>/levels/`; browse them with the viewer's `--levels` flag
+- Each round's GA levels are saved as JSONL in `<checkpoint-dir>/levels/`; browse them with the viewer's `--levels` flag. A GA level's line is its `Level.to_json()` with three more keys, the run that returned it (`ga_run`) and that run's target (`ga_target_bfs_moves`, `ga_target_n_states`, when the runs have targets), which `Level.from_json` and the viewer ignore; the random levels of a cold start have none. The runs' targets are also in `<checkpoint-dir>/ga_targets.json`
 
 ## Runs
 
