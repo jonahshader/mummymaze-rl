@@ -24,7 +24,7 @@ Nothing is running.
 
 ## Next (in order)
 
-1. Check step 5 on the GPU with one short curriculum run from the new checkpoint: how many of the 64 GA runs return a level each round at a distance of 8 (`curriculum/ga_n_runs_returned`), the epoch's time under the budget, and whether restarted runs still meet their size targets in 20 generations. If rounds come back far short of 64 levels, the fix to propose to Jonah is a novelty term in the GA's fitness, which spreads a population while it evolves; the filter only looks at the end.
+1. Settle with Jonah what a GA run does when it has no level far enough from its earlier ones. The check of 2026-12-09 (`CURRICULUM_TRAINING.md`, *Check of the loop's three fixes*) found 41 to 47 of 64 runs returning a level a round, and levels well short of the long targets (18 moves where 31 or more were asked), most likely because a restarted run loses its lineage. The proposal is a novelty term in the GA's fitness in place of the restart. Step 6 waits on it, and on his accepting the starting checkpoint.
 2. Step 6: the fixed loop against real levels only with the same augmentation and steps, from the new checkpoint, two seeds an arm (Jonah's call on seeds, 2026-12-07; add a third if the arms overlap). The real-levels control with rotations and mirrors is the one the last comparison lacked.
 3. Step 7, if the loop wins: what should rise over rounds, prioritised sampling, and a cap on the pool, one at a time.
 4. Step 8: the long run, with its control, one seed each.

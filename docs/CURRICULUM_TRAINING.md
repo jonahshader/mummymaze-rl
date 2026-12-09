@@ -156,6 +156,26 @@ gs=6 validation by epoch, `all-s0` then the old run: 0.801 and 0.719 at epoch 10
 - **gs=6 validation moves by 0.03 between checkpoints ten epochs apart** in `all-s0` (0.801, 0.765, 0.768, 0.801, 0.782), and by 0.005 between the last four. The old run rose steadily instead. A single checkpoint's number is good to about 0.03 as a statement about the run.
 - **The starting checkpoint for canonical curriculum runs is `checkpoints/bc-canonical/all-s0-resume/epoch050`**, which reads 0.775 at gs=6. A curriculum run is read against that, not against 0.814.
 
+### Check of the loop's three fixes on the GPU (2026-12-09, commit `1aabcca`, wandb `07hzy1f6`, desktop): the distance filter empties a third of the GA runs
+
+One seed, to see the fixed epoch budget, the stratified targets and the minimum return distance run, not to measure a gain. From the canonical starting checkpoint, 8 rounds of 2 epochs, `XLA_PYTHON_CLIENT_MEM_FRACTION=0.4` (the process held 14 GB), nothing else on the GPU. Checkpoints and levels in `checkpoints/step5-check/s0`, log in `logs/step5-check/s0.log`.
+
+```
+uv run python -m experiments.curriculum_gs6 \
+  --checkpoint checkpoints/bc-canonical/all-s0-resume/epoch050 \
+  --arch resnet-attn --hparams '{"attn_res": true, "width": 4}' \
+  --n-ga-runs 64 --ga-pop-size 16 --ga-generations 20 --n-random-levels 1024 \
+  --batch-size 2048 --target-log-wp -0.3 --lr 3e-4 \
+  --win-prob-threshold 1.1 --n-rounds 8 --max-epochs-per-round 2 --seed 0 \
+  --checkpoint-dir checkpoints/step5-check/s0 --wandb-project mummymaze-curriculum
+```
+
+- **41 to 47 of the 64 GA runs return a level each round** (47, 47, 43, 47, 45, 47, 41 after the first GA's 64), at a median distance of 9 to 11 from the run's nearest earlier level. The rest hold no level 8 or more from their earlier ones, return nothing and start the next round from random levels.
+- **The levels match their targets in states and fall short in moves.** Targets (seed 0, stratified): 9, 20 and 31 moves and 72, 130 and 202 states at the quartiles. Returned levels over the rounds: 7 to 9.5, 12 to 16 and 19 to 21 moves, and 58 to 78, 116 to 130 and 172 to 204 states. In the first GA, the one round where levels pair with runs, the runs aiming at 31 moves or more returned a median of 18, 30% of all runs returned a level shorter than its target by a factor of 1.5, and the correlation of length with target was 0.78. In the pacing sweep that correlation reached 0.98 by round 30, with carry-over and no restarts (*Pacing sweep*); a run that restarts gives up what its lineage had reached, so the two fixes work against each other. Whether they do was not measured apart: the saved levels do not record their run.
+- **64% to 81% of a round's levels have a gate**, about twice the real gs=6 levels' share (1,200 of 3,400).
+- **The budget holds an epoch at 200,000 states from round 5**, when the pool passes 100,000 (112,304, then 133,212 and 147,372). An epoch there takes 9 to 10 s; a round's GA takes about 40 s, 54% of the run's 519 s.
+- Validation went from the baseline 0.775 to 0.786 after one epoch, 0.791 to 0.800 in rounds 1 to 4, and 0.786 to 0.792 in rounds 5 to 7, ending at 0.790. One seed, no control: not a result.
+
 ### Run 1 (2026-03-28, commit `1a32e9d`, wandb `904u46d5`): the curriculum outpaced the model
 
 ```
