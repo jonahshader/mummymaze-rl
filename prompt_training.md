@@ -14,21 +14,21 @@ In Jonah's order (`docs/IDEAS.md`): first a training process and architecture th
 - **The win-probability solve had a bug, now fixed** (`390c120`): it could read a level as 0 or 1 wrongly. `epoch050` reads 0.814 on gs=6 validation under the fixed solve and read 0.810 before. Every number recorded before that commit is under the old solve.
 - **Naming, settled with Jonah**: the engine's frame is the transpose of the game's screen. `flip=False` is the white mummy and `flip=True` the red; the gate, on an east edge in the engine, is horizontal on screen. The human walkthrough supports it (`TODO.md`, `tests/test_solutions.py`).
 - **Step 3, the gs=6 learning curve, is done**: 0.451, 0.591 and 0.697 on validation for a quarter, a half and all of the gs=6 training levels, two seeds, equal gradient steps. Still rising by 0.11 at the last doubling, and more steps on the same data do nothing. By the rule of step 4, data is the limit and the curriculum goes on; Jonah confirmed it.
-- **gs=6 alone is far below the all-sizes checkpoint** (0.697 against 0.814). The all-sizes canonical run says whether that is the other grid sizes' data or the canonical input.
+- **The all-sizes canonical run is done, in two pieces** (stopped at epoch 27 for GPU memory, resumed under a cap). Over the three grid sizes it equals the old model, 0.661; at gs=6 it reads 0.782 against 0.811, at gs=8 0.650 against 0.603, at gs=10 0.545 against 0.571, one seed each and inside seed noise. The other sizes' data is worth about 0.085 at gs=6. The starting checkpoint is now `checkpoints/bc-canonical/all-s0-resume/epoch050`, 0.775 at gs=6. Jonah has not yet seen this.
+- **Jonah needs the GPU's memory for other things.** He asked for a cap of about 24 GB on 2026-12-09: set `XLA_PYTHON_CLIENT_MEM_FRACTION` (the process holds about 3.5 GB beyond JAX's pool) and say what a run will take before launching it.
 - **Step 5 is written and merged, and has not run on the GPU**: a fixed budget of generated states an epoch (`epoch_ga_states`, 100,000), size targets stratified over the real levels' solution lengths (`ga_stratified_targets`), and a minimum distance between the levels one GA run returns (`ga_min_return_distance`, 8). Each has a value that turns it off. The curriculum tests pass on the CPU.
 
 ## In flight
 
-- **`all-s0`**, BC from scratch on all three grid sizes, canonical, 50 epochs (wandb `5u9tq9ub`, `checkpoints/bc-canonical/all-s0`, log `logs/bc-canonical/all-s0.log`). Started 2026-12-08 08:56, about 17 minutes an epoch, so it should end near 23:00. It runs alone: beside a gs=6 run it ran out of GPU memory. It was launched detached and outlives the session. Nothing else may use the GPU until it ends.
+Nothing is running.
 
 ## Next (in order)
 
-1. When `all-s0` ends, rate it on gs=6, 8 and 10 (`uv run python -m experiments.rate_checkpoint checkpoints/bc-canonical/all-s0/epoch050 --grid-sizes 6 8 10 --split val`, and a few earlier epochs on gs=6) and record it under *BC from scratch on canonical input*, against `epoch050`'s 0.814, 0.605 and 0.569. Near 0.81 on gs=6: canonical input costs nothing, the other sizes' data is worth about 0.12, and `all-s0` is the new starting checkpoint. Clearly below: stop and take it to Jonah before anything is built on it.
-2. Check step 5 on the GPU with one short curriculum run from the new checkpoint: how many of the 64 GA runs return a level each round at a distance of 8 (`curriculum/ga_n_runs_returned`), the epoch's time under the budget, and whether restarted runs still meet their size targets in 20 generations. If rounds come back far short of 64 levels, the fix to propose to Jonah is a novelty term in the GA's fitness, which spreads a population while it evolves; the filter only looks at the end.
-3. Step 6: the fixed loop against real levels only with the same augmentation and steps, from the new checkpoint, two seeds an arm (Jonah's call on seeds, 2026-12-07; add a third if the arms overlap). The real-levels control with rotations and mirrors is the one the last comparison lacked.
-4. Step 7, if the loop wins: what should rise over rounds, prioritised sampling, and a cap on the pool, one at a time.
-5. Step 8: the long run, with its control, one seed each.
-6. Step 9, the goal's own test, which nothing above measures: a check against human difficulty, and the viewer path for generating levels with the trained model.
+1. Check step 5 on the GPU with one short curriculum run from the new checkpoint: how many of the 64 GA runs return a level each round at a distance of 8 (`curriculum/ga_n_runs_returned`), the epoch's time under the budget, and whether restarted runs still meet their size targets in 20 generations. If rounds come back far short of 64 levels, the fix to propose to Jonah is a novelty term in the GA's fitness, which spreads a population while it evolves; the filter only looks at the end.
+2. Step 6: the fixed loop against real levels only with the same augmentation and steps, from the new checkpoint, two seeds an arm (Jonah's call on seeds, 2026-12-07; add a third if the arms overlap). The real-levels control with rotations and mirrors is the one the last comparison lacked.
+3. Step 7, if the loop wins: what should rise over rounds, prioritised sampling, and a cap on the pool, one at a time.
+4. Step 8: the long run, with its control, one seed each.
+5. Step 9, the goal's own test, which nothing above measures: a check against human difficulty, and the viewer path for generating levels with the trained model.
 
 ## Waiting on Jonah
 

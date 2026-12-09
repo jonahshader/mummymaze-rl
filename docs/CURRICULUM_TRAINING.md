@@ -140,7 +140,21 @@ The arms differ in the fraction of training levels, and in epochs so that every 
 - Seeds from scratch differ by more than fine-tuning seeds did (about 0.02 against 0.01), part of it the draw of the subset.
 - Two runs shared the GPU, at about 15 GB each. `gs6-f050-s1` ran out of GPU memory two minutes after its first start (wandb `kk652vtj`), in the seconds after the run before it in its lane had exited, and was run again at the end; the cause was not found. `gs6-f100-s0` started from `be3217a`, `gs6-f100-s1` from `ee45a87`, the first halves and `gs6-f025-s1` from `f5df34d`, and `gs6-f025-s0` and the second `gs6-f050-s1` from `779f965`; the four commits differ in the driver scripts and two docs.
 
-**The all-sizes run**, `all-s0` (wandb `5u9tq9ub`, commit `779f965`): the same command without the three data flags, `--epochs=50 --seed=0`, as `epoch050` was trained but canonical and on four symmetries a level, so 467,700 steps where that run had 646,900. Started 2026-12-08 08:56 alone on the GPU, about 17 minutes an epoch. Its first start, beside a gs=6 run, ran out of GPU memory in its first epoch (wandb `eirv77nv`). Not finished when this was written; its numbers go here.
+**The all-sizes run**, `all-s0`: the same command without the three data flags, `--epochs=50 --seed=0`, as `epoch050` was trained but canonical and on four symmetries a level, so 467,700 steps where that run had 646,900. It ran in two pieces. Epochs 1 to 27 are `checkpoints/bc-canonical/all-s0` (wandb `5u9tq9ub`, commit `779f965`, alone on the GPU, where it grew to 30 GB); it was stopped by hand on 2026-12-08 16:32 because the GPU's memory was needed. Epochs 28 to 50 are `checkpoints/bc-canonical/all-s0-resume` (wandb `9lookbcs`, commit `2fa9eeb`, `logs/bc-canonical/resume_all.sh`), resumed from `epoch027` with `--epochs=23 --schedule_epochs=50` and `XLA_PYTHON_CLIENT_MEM_FRACTION=0.62`, at which the process holds 23.8 GB. Training loss was 0.2167 at epoch 27 and 0.2157 at epoch 28. Three starts are not part of it: beside a gs=6 run it ran out of GPU memory in its first epoch (wandb `eirv77nv`), and a first resume at a fraction of 0.73 held 27.4 GB and was stopped after one epoch (wandb `csvcbfjx`).
+
+Mean win probability over the solvable validation levels, mean of epochs 47 to 50, against the old all-sizes run `checkpoints/resnet-attn-width4` rated the same way (GPU, 2026-12-09):
+
+| | gs=6 (168 levels) | gs=8 (196) | gs=10 (155) | All 519 |
+|---|---|---|---|---|
+| `all-s0`, canonical, four symmetries | 0.782 | 0.650 | 0.545 | 0.661 |
+| Old run, colour channel, eight symmetries for gate-free levels | 0.811 | 0.603 | 0.571 | 0.661 |
+
+gs=6 validation by epoch, `all-s0` then the old run: 0.801 and 0.719 at epoch 10, 0.765 and 0.769 at 20, 0.768 and 0.778 at 30, 0.801 and 0.794 at 40, 0.775 and 0.814 at 50. `all-s0` at epoch 50 wins 0.997 of the solvable gs=6 training levels.
+
+- **Over the three grid sizes the two models are the same, 0.661**, and they differ by size: the canonical one is 0.029 lower at gs=6, 0.047 higher at gs=8 and 0.026 lower at gs=10. One seed each, and from-scratch seeds of the gs=6 runs above differ by 0.013 to 0.031 at one size, so none of the three differences is outside what a seed gives. The runs also differ in two things, the canonical input and the number of symmetries (and so steps).
+- **The other grid sizes' data is worth about 0.085 at gs=6**: 0.782 against the 0.697 of the two gs=6-only runs, with about 18 times the states. It is the fourth point of the curve, and the curve is still rising.
+- **gs=6 validation moves by 0.03 between checkpoints ten epochs apart** in `all-s0` (0.801, 0.765, 0.768, 0.801, 0.782), and by 0.005 between the last four. The old run rose steadily instead. A single checkpoint's number is good to about 0.03 as a statement about the run.
+- **The starting checkpoint for canonical curriculum runs is `checkpoints/bc-canonical/all-s0-resume/epoch050`**, which reads 0.775 at gs=6. A curriculum run is read against that, not against 0.814.
 
 ### Run 1 (2026-03-28, commit `1a32e9d`, wandb `904u46d5`): the curriculum outpaced the model
 
