@@ -176,6 +176,23 @@ uv run python -m experiments.curriculum_gs6 \
 - **The budget holds an epoch at 200,000 states from round 5**, when the pool passes 100,000 (112,304, then 133,212 and 147,372). An epoch there takes 9 to 10 s; a round's GA takes about 40 s, 54% of the run's 519 s.
 - Validation went from the baseline 0.775 to 0.786 after one epoch, 0.791 to 0.800 in rounds 1 to 4, and 0.786 to 0.792 in rounds 5 to 7, ending at 0.790. One seed, no control: not a result.
 
+### What an empty GA run does: restart, keep its population, or a novelty term (2026-12-09, commit `28b00dd`, desktop)
+
+Four runs of the check above with the levels' runs now saved, one seed, one at a time (`logs/step5-check/run.sh`, checkpoints in `checkpoints/step5-check/<name>`, wandb project `mummymaze-curriculum`). They differ in the flags named. Per round after the first GA, over the 7 rounds: how many of the 64 runs return a level; the correlation of a level's solution length with its run's target (of the logs); the share of levels shorter than their target by a factor of 1.5; and, for the runs aiming at 31 moves or more, how many return a level and its median length.
+
+| Run | Flags | Runs returning | Correlation | Share short | Long-target runs returning | Their median moves | Val, last 4 epochs | Time |
+|---|---|---|---|---|---|---|---|---|
+| `restart-s0` | none (the defaults) | 41 to 47 | 0.62 to 0.94 | 0.23 to 0.38 | 12 to 17 | 20 to 24 | 0.790 | 490 s |
+| `norestart-s0` | `--no-ga-restart-empty-runs` | 30 to 47 | 0.55 to 0.82 | 0.19 to 0.32 | 9 to 16 | 19 to 30 | 0.801 | 512 s |
+| `novelty03-s0` | `--ga-novelty-weight 0.3` | 61 to 64 | 0.91 to 0.97 | 0.28 falling to 0.10 | 19 to 20 | 18 rising to 26 | 0.788 | 578 s |
+| `novelty03-norestart-s0` | both | 63 to 64 | 0.91 to 0.96 | 0.28 falling to 0.14 | 19 to 20 | 18 rising to 25 | 0.779 | 583 s |
+
+- **With the novelty term nearly every run returns a level every round, and lengths follow their targets** (0.91 or more from the first round, where the restart gives 0.62). The runs with long targets get longer round by round, 18 to 26 moves over 7 rounds, and are still short of 31.
+- **Keeping an empty run's population without the term makes it worse in count**: as few as 30 runs return, since nothing moves a cluster away from its earlier levels.
+- **With the term on, restarting or not hardly matters**: a run is empty about once in 64.
+- **Validation does not tell the arms apart.** The four end between 0.779 and 0.801, one seed each, from a baseline of 0.775; seeds of one arm differed by about 0.01 in the comparison of 2026-12-07, and the arms with the term train on about 40% more levels a round. The measure here is whether the GA does what it is asked, not a gain.
+- The term costs about 18% in time, most of it the larger rounds. 67% to 83% of levels have a gate in every arm.
+
 ### Run 1 (2026-03-28, commit `1a32e9d`, wandb `904u46d5`): the curriculum outpaced the model
 
 ```
