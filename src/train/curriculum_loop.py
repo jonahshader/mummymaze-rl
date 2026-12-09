@@ -109,6 +109,7 @@ def curriculum_loop(
   ga_stratified_targets: bool = True,
   ga_carry_over: bool = True,
   ga_min_return_distance: int = 8,
+  ga_restart_empty_runs: bool = True,
   holdout_frac: float = 0.25,
   real_replay_ratio: float = 1.0,
   epoch_ga_states: int | None = 100_000,
@@ -155,9 +156,13 @@ def curriculum_loop(
       starts every round from the random levels alone.
     ga_min_return_distance  With `ga_carry_over`, a run returns its best
       level that is at least this far (`level_distance`) from every level
-      it returned before. A run with none returns nothing that round and
-      starts the next from the fresh random levels alone. 0 lets a run
-      return a small edit of its last level, as before.
+      it returned before. A run with none returns nothing that round and,
+      with `ga_restart_empty_runs`, starts the next from the fresh random
+      levels alone. 0 lets a run return a small edit of its last level, as
+      before.
+    ga_restart_empty_runs  A run that returns nothing drops its population.
+      False keeps it: the run carries it into the next round and tries
+      again, as a run that returned a level does.
     holdout_frac  Share of each round's levels kept out of training until
       the next round; the threshold is checked on them. 0 checks it on the
       levels just trained on.
@@ -211,6 +216,7 @@ def curriculum_loop(
     "ga_stratified_targets": ga_stratified_targets,
     "ga_carry_over": ga_carry_over,
     "ga_min_return_distance": ga_min_return_distance,
+    "ga_restart_empty_runs": ga_restart_empty_runs,
     "holdout_frac": holdout_frac,
     "real_replay_ratio": real_replay_ratio,
     "epoch_ga_states": epoch_ga_states,
@@ -455,7 +461,7 @@ def curriculum_loop(
       picks, distances = pick_returns(
         result.populations, returned, used, ga_min_return_distance
       )
-      if ga_min_return_distance > 0:
+      if ga_min_return_distance > 0 and ga_restart_empty_runs:
         # A run with no level far enough from its earlier ones holds a
         # cluster around them: it starts the next round from random levels.
         carried = [c if p is not None else [] for c, p in zip(carried, picks)]

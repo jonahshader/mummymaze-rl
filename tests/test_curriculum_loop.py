@@ -510,6 +510,60 @@ def test_runs_with_no_distant_level_return_nothing(tmp_path: Path) -> None:
   assert events[-1] == {"type": "done", "stopped": False, "rounds_completed": 3}
 
 
+@pytest.mark.parametrize("restart", [True, False])
+def test_empty_runs_restart_or_keep_their_population(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: bool
+) -> None:
+  """With a minimum no level can meet, round 1's runs return nothing. By
+  default round 2's GA starts them from random levels alone; with
+  `ga_restart_empty_runs=False` each starts from its round-1 population.
+  The run completes either way, with well-formed `round_end` events."""
+  import src.train.curriculum_loop as loop
+
+  calls: list[tuple[list[list[int]] | None, list[list[int]]]] = []
+  real_run_multi_ga = loop.run_multi_ga
+
+  def spy(*args: object, **kwargs: object) -> object:
+    result = real_run_multi_ga(*args, **kwargs)  # type: ignore[arg-type]
+    seeds = kwargs["per_run_seeds"]
+    calls.append(
+      (
+        None if seeds is None else [[lev.fingerprint() for lev in c] for c in seeds],  # type: ignore[union-attr]
+        [[ind.level.fingerprint() for ind in pop] for pop in result.populations],
+      )
+    )
+    return result
+
+  monkeypatch.setattr(loop, "run_multi_ga", spy)
+  events = _run(
+    tmp_path,
+    overrides={
+      "n_rounds": 4,
+      "max_epochs_per_round": 1,
+      "ga_min_return_distance": 1000,
+      "ga_restart_empty_runs": restart,
+    },
+  )
+  ends = [e for e in events if e["type"] == "round_end"]
+  assert [e["n_runs_returned"] for e in ends] == [3, 0, 0, None]
+  for e in ends:
+    assert e["levels"] == [] or e["round"] == 0
+    assert e["threshold_reached"] is False and e["epochs_in_round"] == 1
+  assert events[-1] == {"type": "done", "stopped": False, "rounds_completed": 4}
+
+  assert len(calls) == 3  # the GAs of rounds 0, 1 and 2
+  # Round 0's runs all returned a level, so round 1 continues every one.
+  assert calls[1][0] == calls[0][1]
+  round_1_populations = calls[1][1]
+  assert all(round_1_populations)
+  if restart:
+    assert calls[2][0] == [[], [], []]
+  else:
+    assert calls[2][0] == round_1_populations
+  config = json.loads((tmp_path / "curriculum_config.json").read_text())
+  assert config["ga_restart_empty_runs"] is restart
+
+
 def test_lambda_weighting_run(tmp_path: Path) -> None:
   """With λ weighting the loop runs the same course, and times the weights."""
   events = _run(tmp_path, overrides={"state_weighting": "lambda"})

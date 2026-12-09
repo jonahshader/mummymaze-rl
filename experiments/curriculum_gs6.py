@@ -63,6 +63,12 @@ def main() -> None:
     "returns nothing and restarts from random levels. 0 for no minimum",
   )
   parser.add_argument(
+    "--no-ga-restart-empty-runs",
+    action="store_true",
+    help="A GA run that returns nothing keeps its population into the next "
+    "round, instead of restarting from random levels",
+  )
+  parser.add_argument(
     "--holdout-frac",
     type=float,
     default=0.25,
@@ -129,6 +135,7 @@ def main() -> None:
     ga_stratified_targets=not args.no_ga_stratified_targets,
     ga_carry_over=not args.no_ga_carry_over,
     ga_min_return_distance=args.ga_min_return_distance,
+    ga_restart_empty_runs=not args.no_ga_restart_empty_runs,
     holdout_frac=args.holdout_frac,
     real_replay_ratio=args.real_replay_ratio,
     epoch_ga_states=args.epoch_ga_states,
