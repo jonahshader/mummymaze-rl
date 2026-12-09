@@ -18,6 +18,13 @@ Usage:
 `train_fraction` and `subset_seed` keep a seeded share of each grid size's
 training levels (`subset_train_levels` in dataset.py). `run_id` names the
 wandb run; it defaults to bc-<arch>-<seed>.
+
+To resume a stopped run, give its last checkpoint and the epochs left, and
+the whole run's length as `schedule_epochs`: the optimizer state restored
+from the checkpoint holds the step it had reached, and the learning-rate
+schedule is otherwise built as long as `epochs` alone.
+  uv run python -m src.train config/bc_default.py <the run's flags> \\
+      --checkpoint=<dir>/epoch027 --epochs=23 --schedule_epochs=50
 """
 
 import json
@@ -56,6 +63,7 @@ DEFAULTS: dict[str, Any] = {
   "checkpoint": None,
   "epoch_offset": 0,
   "step_offset": 0,
+  "schedule_epochs": None,
   # Subprocess mode
   "subprocess": False,
   # GA params (used when on_round_end is auto-constructed)
@@ -117,6 +125,8 @@ def main() -> None:
   n_rounds = int(config.get("n_rounds", 1))
   epochs = int(config["epochs"])
   schedule_epochs = epochs * n_rounds if n_rounds > 1 else None
+  if config.get("schedule_epochs") is not None:
+    schedule_epochs = int(config["schedule_epochs"])
 
   session = setup_training(
     maze_dir=maze_dir,
