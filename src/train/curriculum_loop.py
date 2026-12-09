@@ -110,7 +110,7 @@ def curriculum_loop(
   ga_carry_over: bool = True,
   ga_min_return_distance: int = 8,
   ga_restart_empty_runs: bool = True,
-  ga_novelty_weight: float = 0.0,
+  ga_novelty_weight: float = 0.3,
   holdout_frac: float = 0.25,
   real_replay_ratio: float = 1.0,
   epoch_ga_states: int | None = 100_000,
@@ -177,7 +177,9 @@ def curriculum_loop(
       target. A weight of 0.3 makes a copy of an earlier level cost as much
       as a win prob a factor of 2 off target (0.25 or 1.0 for a 0.5
       target) or, at structure weight 1, a level half or twice its
-      target's length; 1 as much as a factor of 10. 0 adds nothing, as
+      target's length; 1 as much as a factor of 10. 0.3, the default, is
+      the only weight tried: with it 61 to 64 of 64 runs returned a level a
+      round where the restart alone gave 41 to 47. 0 adds nothing, as
       before.
     holdout_frac  Share of each round's levels kept out of training until
       the next round; the threshold is checked on them. 0 checks it on the
@@ -440,7 +442,9 @@ def curriculum_loop(
         ga_novelty_weight,
       )
 
-    fitness_penalty = run_novelty_penalty if ga_novelty_weight > 0 else None
+    # Without carry-over or a minimum the penalty would be 0 everywhere.
+    novelty_on = ga_novelty_weight > 0 and ga_carry_over and ga_min_return_distance > 0
+    fitness_penalty = run_novelty_penalty if novelty_on else None
     carried: list[list[mummymaze_rust.Level]] | None = None
     # The fingerprints of every level returned so far, and each run's
     # returned levels as `level_vector`s

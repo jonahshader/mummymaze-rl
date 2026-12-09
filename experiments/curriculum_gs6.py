@@ -71,7 +71,7 @@ def main() -> None:
   parser.add_argument(
     "--ga-novelty-weight",
     type=float,
-    default=0.0,
+    default=0.3,
     help="Fitness penalty, inside a GA run, of a copy of a level the run "
     "returned before, falling linearly to 0 at --ga-min-return-distance. "
     "In decades, as the fitness's other terms. 0 for none",

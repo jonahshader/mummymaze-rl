@@ -45,6 +45,7 @@ TINY = dict(
 LEGACY: dict[str, object] = dict(
   ga_structure_weight=0.0,
   ga_carry_over=False,
+  ga_novelty_weight=0.0,
   holdout_frac=0.0,
   real_replay_ratio=0.0,
   epoch_ga_states=0,
@@ -203,6 +204,7 @@ def test_events_and_level_files(tmp_path: Path) -> None:
   config = json.loads((tmp_path / "curriculum_config.json").read_text())
   assert config["n_ga_runs"] == 3
   assert config["holdout_frac"] == 0.25
+  assert config["ga_novelty_weight"] == 0.3
   assert sorted(p.name for p in tmp_path.glob("epoch*")) == [
     "epoch001",
     "epoch002",
@@ -668,6 +670,25 @@ def test_novelty_weight_in_the_loop(
     assert all(0.0 <= x <= weight for x in penalties[1])
   config = json.loads((tmp_path / "curriculum_config.json").read_text())
   assert config["ga_novelty_weight"] == weight
+
+
+def test_novelty_needs_carry_over(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  """Without carry-over no run has earlier levels to be pushed off, so the
+  GA gets no penalty at the default weight."""
+  import src.train.curriculum_loop as loop
+
+  given: list[object] = []
+  real_run_multi_ga = loop.run_multi_ga
+
+  def spy(*args: object, **kwargs: object) -> object:
+    given.append(kwargs["per_run_fitness_penalty"])
+    return real_run_multi_ga(*args, **kwargs)  # type: ignore[arg-type]
+
+  monkeypatch.setattr(loop, "run_multi_ga", spy)
+  _run(tmp_path, overrides={"max_epochs_per_round": 1, "ga_carry_over": False})
+  assert given == [None]
 
 
 def test_lambda_weighting_run(tmp_path: Path) -> None:
