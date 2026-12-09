@@ -24,11 +24,13 @@ Nothing is running.
 
 ## Next (in order)
 
-1. Settle with Jonah what a GA run does when it has no level far enough from its earlier ones. The check of 2026-12-09 (`CURRICULUM_TRAINING.md`, *Check of the loop's three fixes*) found 41 to 47 of 64 runs returning a level a round, and levels well short of the long targets (18 moves where 31 or more were asked), most likely because a restarted run loses its lineage. The proposal is a novelty term in the GA's fitness in place of the restart. Step 6 waits on it, and on his accepting the starting checkpoint.
-2. Step 6: the fixed loop against real levels only with the same augmentation and steps, from the new checkpoint, two seeds an arm (Jonah's call on seeds, 2026-12-07; add a third if the arms overlap). The real-levels control with rotations and mirrors is the one the last comparison lacked.
-3. Step 7, if the loop wins: what should rise over rounds, prioritised sampling, and a cap on the pool, one at a time.
-4. Step 8: the long run, with its control, one seed each.
-5. Step 9, the goal's own test, which nothing above measures: a check against human difficulty, and the viewer path for generating levels with the trained model.
+Step 6 is done and came out level: the loop, with the novelty term now on by default, does not beat its control of real levels with the same augmentation and steps (0.801 against 0.810 on gs=6 validation, two seeds, from a baseline of 0.775; `CURRICULUM_TRAINING.md`, *The loop against its control*). Steps 7 and 8 of the old plan were conditional on a win. What comes next is not decided; it is the first thing to settle with Jonah. What the record says to weigh:
+
+- Real data helps a great deal and has not levelled off: 0.451, 0.591, 0.697 for a quarter, a half and all of the gs=6 levels, and 0.782 with the other grid sizes' levels.
+- Generated levels, as the GA makes them now, do not act like more real data. They are short of their long targets (26 moves by round 6 where 31 or more were asked) and gated two to three times as often as real levels.
+- A direct test of generated levels as data, which the loop comparison is not: BC from scratch on the gs=6 training levels plus as many generated ones, against the same steps on the real ones alone. Doubling the real levels was worth +0.11.
+- Training on win probability directly, on generated levels only, as one arm (discussed 2026-12-08; Jonah's question, not yet a decision).
+- The control uses up the 1,520 real training levels after about 23 rounds of 64, so a long control needs fewer levels a round.
 
 ## Waiting on Jonah
 

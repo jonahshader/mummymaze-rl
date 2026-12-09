@@ -196,6 +196,35 @@ Four runs of the check above with the levels' runs now saved, one seed, one at a
 - **Validation does not tell the arms apart.** The four end between 0.779 and 0.801, one seed each, from a baseline of 0.775; seeds of one arm differed by about 0.01 in the comparison of 2026-12-07, and the arms with the term train on about 40% more levels a round. The measure here is whether the GA does what it is asked, not a gain.
 - The term costs about 18% in time, most of it the larger rounds. 67% to 83% of levels have a gate in every arm.
 
+### The loop against its control (2026-12-09, commit `392f032`, desktop): generated levels add nothing over replaying real ones
+
+Step 6 of the plan of 2026-12-07. Two arms from the canonical starting checkpoint, differing in one flag: the loop at its defaults, and `--level-source real`, the same loop with 64 real training levels drawn each round where the GA would return its levels. Two seeds an arm, one run at a time, `XLA_PYTHON_CLIENT_MEM_FRACTION=0.4` (14 GB), nothing else on the GPU. Driver `logs/step6/run.sh`, checkpoints in `checkpoints/step6/<name>`, wandb project `mummymaze-curriculum`.
+
+```
+uv run python -m experiments.curriculum_gs6 \
+  --checkpoint checkpoints/bc-canonical/all-s0-resume/epoch050 \
+  --arch resnet-attn --hparams '{"attn_res": true, "width": 4}' \
+  --n-ga-runs 64 --ga-pop-size 16 --ga-generations 20 --n-random-levels 1024 \
+  --batch-size 2048 --target-log-wp -0.3 --lr 3e-4 \
+  --win-prob-threshold 1.1 --n-rounds 8 --max-epochs-per-round 2 --seed <0|1> \
+  --checkpoint-dir checkpoints/step6/<name> --wandb-project mummymaze-curriculum [--level-source real]
+```
+
+Validation win probability over the 168 solvable gs=6 levels, against the baseline of 0.775 before any training:
+
+| Run | Arm | Seed | wandb | Mean of last 4 epochs | Best epoch | Training states (steps) | Time |
+|---|---|---|---|---|---|---|---|
+| `loop-s0` | loop | 0 | `y4mbp40p` | 0.788 | 0.797 | 2,482,384 (1,220) | 576 s |
+| `real-s0` | real levels | 0 | `7p2vywp8` | 0.800 | 0.818 | 2,486,992 (1,222) | 222 s |
+| `loop-s1` | loop | 1 | `dt3s6wq1` | 0.814 | 0.817 | 2,316,624 (1,138) | 527 s |
+| `real-s1` | real levels | 1 | `5l4jwel3` | 0.819 | 0.822 | 2,472,320 (1,214) | 220 s |
+
+- **The control is level with the loop or just above it in both seeds**: 0.810 against 0.801 on average, by 0.012 and 0.005. The seeds of an arm are 0.02 to 0.03 apart, so the arms cannot be told apart, and nothing here says the generated levels help.
+- **The margin of 2026-12-07 was most likely the augmentation.** There the loop led a real-levels control by 0.018, but that control had no rotations and mirrors and this one has them (*Comparison of the loop's changes*).
+- **Both arms end above the baseline**, by 0.013 to 0.044: 16 more epochs on real levels at a constant rate of 3e-4 do that without any generated level. Part of it is the checkpoint: the starting run read 0.801 at epoch 40 and 0.775 at epoch 50.
+- The arms are matched in epochs, augmentation and, within 7%, in steps. The control takes 40% of the time, having no GA.
+- Limits: two seeds, 16 epochs, one checkpoint. The GA's levels in these runs are still short of their long targets and two to three times as often gated as real levels (*What an empty GA run does*), so this is the loop as it is, not the idea at its best.
+
 ### Run 1 (2026-03-28, commit `1a32e9d`, wandb `904u46d5`): the curriculum outpaced the model
 
 ```
@@ -350,3 +379,4 @@ Validation win probability counting unwinnable levels, against the 0.810 baselin
 - 2026-12-09: The novelty term is a penalty in the GA's fitness that falls linearly from its weight, for a copy of a run's earlier level, to 0 at `ga_min_return_distance`, and the distance filter on what a run returns stays beside it. Tying the penalty's reach to the filter's minimum makes a level the filter would accept cost nothing, so the term only moves a population off levels it could not return. It is passed to `run_multi_ga` as a per-run callable (`per_run_fitness_penalty`), so the GA knows nothing of returned levels. Off by default, with `ga_restart_empty_runs`, until a GPU comparison of the two against the restart.
 - 2026-12-09: The novelty term is on by default at a weight of 0.3, and an empty run still restarts; decided with Jonah from the four-arm check (*What an empty GA run does*). With it 61 to 64 of 64 runs return a level a round, against 41 to 47 with the restart alone, and a level's length follows its run's target at a correlation of 0.91 or more from the first round, against 0.62. 0.3 is the only weight tried. Validation did not tell the arms apart, one seed each, and the term costs about 18% in time.
 - 2026-12-09: The control for generated levels is an arm of the loop, `level_source="real"`, that draws real training levels where the GA's would be taken and treats them as GA levels from there, not a separate script. The control of the comparison of 2026-12-07 was a script that trained on the real training split at the loop's sizes without rotations and mirrors, while the loop trained GA levels with them, so the loop's 0.018 margin over it could have been the augmentation. Inside the loop the two arms share the augmentation, the held-out split, the epoch budget, replay and the schedule, and differ only in where the levels come from. The real levels are drawn without replacement so that the arm, like the GA, adds levels not trained on in the run; they are training levels, so a drawn one is also in the replay sample.
+- 2026-12-09: Step 6 came out level: the loop does not beat its control of real levels with the same augmentation and steps (0.801 against 0.810, two seeds). Step 7 was conditional on a win and is not taken up as planned; what follows is open with Jonah.
