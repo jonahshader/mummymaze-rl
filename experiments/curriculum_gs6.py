@@ -37,6 +37,14 @@ def main() -> None:
   parser.add_argument("--ga-pop-size", type=int, default=16, help="Per-run pop size")
   parser.add_argument("--n-ga-runs", type=int, default=64)
   parser.add_argument(
+    "--level-source",
+    choices=["ga", "real"],
+    default="ga",
+    help="Where a round's new levels come from: the multi-GA (ga), or, as "
+    "the control, --n-ga-runs real training levels not drawn before in the "
+    "run, treated from there as GA levels are, with no GA run (real)",
+  )
+  parser.add_argument(
     "--ga-structure-weight",
     type=float,
     default=1.0,
@@ -139,6 +147,7 @@ def main() -> None:
     ga_generations=args.ga_generations,
     ga_pop_size=args.ga_pop_size,
     n_ga_runs=args.n_ga_runs,
+    level_source=args.level_source,
     ga_structure_weight=args.ga_structure_weight,
     ga_stratified_targets=not args.no_ga_stratified_targets,
     ga_carry_over=not args.no_ga_carry_over,

@@ -11,6 +11,9 @@ real validation levels are held out and are the goal metric. Each round:
   3. Add the new levels to the dataset
   4. Repeat
 
+With `level_source="real"` no GA runs: step 2 draws real training levels
+instead (`curriculum_loop`'s docstring), a control for the GA's levels.
+
 Design, and the commands and results of past runs: docs/CURRICULUM_TRAINING.md.
 Run from the command line by `experiments/curriculum_gs6.py`, and from the
 viewer through `ws_server.py`'s `curriculum` message.
@@ -26,7 +29,7 @@ Events passed to `on_event` (plain JSON-serializable dicts, keyed by "type"):
                   "training" | "evaluating" | "ga"
   ga_generation   round (None for the initial GA), generation, generations,
                   best_fitness, avg_fitness, solvable_rate, total_pop
-  initial_levels  source ("ga" | "random"), levels (Level.to_json() strings),
+  initial_levels  source ("ga" | "real" | "random"), levels (Level.to_json() strings),
                   levels_path (str | None), n_val_levels, n_holdout, ga_stats
   baseline        val_mean_win_prob, val_mean_win_prob_nonzero, n_val_zero:
                   the starting model on the validation levels, before training
@@ -47,8 +50,13 @@ Events passed to `on_event` (plain JSON-serializable dicts, keyed by "type"):
                   runs returned a level), return_distance_median (median
                   `level_distance` of a returned level from its run's
                   nearest earlier one, None when no run had one); the last
-                  two are None on the last round
+                  two are None on the last round. With `level_source="real"`
+                  `levels` are the real levels drawn, `n_runs_returned` how
+                  many, and `ga_stats` and `return_distance_median` None
   done            stopped (bool), rounds_completed
+
+With `level_source="real"` there are no `ga_generation` events and no "ga"
+phase.
 
 `ga_stats` is None or {bfs_moves_median, n_states_median}: the solution
 length and state count of the levels a GA returned.
@@ -60,6 +68,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 
 import jax.numpy as jnp
 import mummymaze_rust
@@ -105,6 +114,7 @@ def curriculum_loop(
   ga_generations: int = 20,
   ga_pop_size: int = 16,
   n_ga_runs: int = 64,
+  level_source: Literal["ga", "real"] = "ga",
   ga_structure_weight: float = 1.0,
   ga_stratified_targets: bool = True,
   ga_carry_over: bool = True,
@@ -207,6 +217,27 @@ def curriculum_loop(
   cross-entropy and leaves top-1 accuracy as it was; the logged training
   loss is the weighted one.
 
+  `level_source="real"` is the control arm: real levels in place of
+  generated ones, and no GA. Wherever the loop takes the levels a multi-GA
+  returns (the GA before round 0, with a `checkpoint`, and the GA after each
+  round) it draws `n_ga_runs` of the solvable real gs=6 training levels
+  instead, the set the GA's size targets come from (`draw_real_levels`):
+  uniformly, without replacement across the whole run, so that a level is
+  drawn at most once, by a generator seeded by the run's `seed` and the
+  round. It raises once the training levels left are fewer than
+  `n_ga_runs`. From there the drawn levels are treated exactly as GA levels
+  are: `holdout_frac` of them held out, joining the pool, with
+  `dihedral_augment` their variants, drawn into epochs by
+  `epoch_ga_states` with `real_replay_ratio` replay on top, the threshold
+  read on the held-out ones, saved to `levels/round_*.jsonl` with `ga_run`
+  the level's place in the draw and no target. A drawn real level is then
+  in the pool, with its variants, and also in the real training states the
+  replay sample is drawn from. So the arm matches the GA arm in epochs,
+  augmentation and schedule, and closely in gradient steps, since GA levels
+  are sized to real ones, while adding no level the starting checkpoint
+  has not trained on. The GA's knobs are unused, but `n_random_levels`
+  still sizes the random levels of a cold start (no `checkpoint`).
+
   `weight_decay` is AdamW's; 0 is plain Adam.
 
   `stop_flag` is checked between epochs, rounds and phases, and is passed to
@@ -217,6 +248,8 @@ def curriculum_loop(
   """
   if state_weighting not in ("uniform", "lambda"):
     raise ValueError(f"state_weighting must be uniform or lambda: {state_weighting!r}")
+  if level_source not in ("ga", "real"):
+    raise ValueError(f"level_source must be ga or real: {level_source!r}")
   grid_size = GRID_SIZE
   total_round_epochs = n_rounds * max_epochs_per_round
   knobs: dict[str, object] = {
@@ -230,6 +263,7 @@ def curriculum_loop(
     "ga_generations": ga_generations,
     "ga_pop_size": ga_pop_size,
     "n_ga_runs": n_ga_runs,
+    "level_source": level_source,
     "ga_structure_weight": ga_structure_weight,
     "ga_stratified_targets": ga_stratified_targets,
     "ga_carry_over": ga_carry_over,
@@ -405,7 +439,7 @@ def curriculum_loop(
     run_exprs: list[str] | None = None
     # Each run's (solution length, state count) target, when it has one
     targets: list[tuple[int, int]] | None = None
-    if ga_structure_weight > 0:
+    if ga_structure_weight > 0 and level_source == "ga":
       real_train = real_levels(real_sources, bank.train_indices, maze_dir)
       # Of the solvable ones: BFS evaluation leaves out the others.
       shapes = [
@@ -501,6 +535,18 @@ def curriculum_loop(
       returning = [(i, p) for i, p in enumerate(picks) if p is not None]
       return [p for _, p in returning], [i for i, _ in returning], distances
 
+    # The control's levels: the solvable real training levels not yet drawn
+    undrawn: list[mummymaze_rust.Level] = []
+    if level_source == "real":
+      undrawn = solvable(real_levels(real_sources, bank.train_indices, maze_dir))
+
+    def draw_real(round_idx: int | None) -> list[mummymaze_rust.Level]:
+      """`n_ga_runs` real training levels none drawn before."""
+      nonlocal undrawn
+      drawn, undrawn = draw_real_levels(undrawn, n_ga_runs, seed, round_idx)
+      print(f"  Drew {len(drawn)} real training levels, {len(undrawn)} left")
+      return drawn
+
     def split_holdout(
       levels: list[mummymaze_rust.Level],
     ) -> tuple[list[mummymaze_rust.Level], list[mummymaze_rust.Level]]:
@@ -518,7 +564,11 @@ def curriculum_loop(
     emit({"type": "phase", "round": None, "phase": "initial_levels"})
     initial_stats: dict[str, float] | None = None
     initial_runs: list[int] | None = None
-    if checkpoint is not None:
+    if checkpoint is not None and level_source == "real":
+      print("\nResuming from checkpoint — drawing real levels for initial levels...")
+      initial_levels = draw_real(None)
+      initial_runs = list(range(len(initial_levels)))
+    elif checkpoint is not None:
       # Warm model — go straight to GA for initial level generation
       print("\nResuming from checkpoint — running multi-GA for initial levels...")
       individuals, initial_runs, _ = run_ga(None, ga_generation_fn(None))
@@ -553,7 +603,7 @@ def curriculum_loop(
     emit(
       {
         "type": "initial_levels",
-        "source": "ga" if checkpoint is not None else "random",
+        "source": level_source if checkpoint is not None else "random",
         "levels": [lev.to_json() for lev in initial_levels],
         "levels_path": str(initial_path) if initial_path else None,
         "n_val_levels": len(val_levels_gs6),
@@ -717,39 +767,46 @@ def curriculum_loop(
         continue
 
       check_stop()
-      # --- GA phase: generate new challenging levels ---
-      print(
-        f"\n--- Multi-GA Phase "
-        f"({n_ga_runs} runs × {ga_pop_size}, "
-        f"targeting log_wp={target_log_wp}) ---"
-      )
-      emit({"type": "phase", "round": round_idx, "phase": "ga"})
-      emit_gen = ga_generation_fn(round_idx)
-
-      def _on_gen(r: MultiGAGenerationResult) -> None:
+      if level_source == "real":
+        # --- The control: real training levels in place of the GA's ---
+        round_levels = draw_real(round_idx)
+        round_runs = list(range(len(round_levels)))
+        ga_stats = None
+        distance_median = None
+      else:
+        # --- GA phase: generate new challenging levels ---
         print(
-          f"  Gen {r.generation}: best={r.best_overall.fitness:.3f} "
-          f"avg={r.avg_fitness:.3f} pop={r.total_pop} "
-          f"solvable={r.solvable_rate:.0%}"
+          f"\n--- Multi-GA Phase "
+          f"({n_ga_runs} runs × {ga_pop_size}, "
+          f"targeting log_wp={target_log_wp}) ---"
         )
-        emit_gen(r)
+        emit({"type": "phase", "round": round_idx, "phase": "ga"})
+        emit_gen = ga_generation_fn(round_idx)
 
-      # Fresh random levels for the GA each round
-      with timer("ga"):
-        individuals, round_runs, distances = run_ga(round_idx, _on_gen)
+        def _on_gen(r: MultiGAGenerationResult) -> None:
+          print(
+            f"  Gen {r.generation}: best={r.best_overall.fitness:.3f} "
+            f"avg={r.avg_fitness:.3f} pop={r.total_pop} "
+            f"solvable={r.solvable_rate:.0%}"
+          )
+          emit_gen(r)
 
-      round_levels = [ind.level for ind in individuals]
-      ga_stats = _ga_stats(individuals)
-      distance_median = float(np.median(distances)) if distances else None
-      print(
-        f"  Multi-GA: {len(round_levels)} levels from {n_ga_runs} runs, "
-        f"median distance from a run's nearest earlier level {distance_median}"
-      )
-      if ga_stats is not None:
+        # Fresh random levels for the GA each round
+        with timer("ga"):
+          individuals, round_runs, distances = run_ga(round_idx, _on_gen)
+
+        round_levels = [ind.level for ind in individuals]
+        ga_stats = _ga_stats(individuals)
+        distance_median = float(np.median(distances)) if distances else None
         print(
-          f"  GA levels: median {ga_stats['bfs_moves_median']:.0f} moves, "
-          f"{ga_stats['n_states_median']:.0f} states"
+          f"  Multi-GA: {len(round_levels)} levels from {n_ga_runs} runs, "
+          f"median distance from a run's nearest earlier level {distance_median}"
         )
+        if ga_stats is not None:
+          print(
+            f"  GA levels: median {ga_stats['bfs_moves_median']:.0f} moves, "
+            f"{ga_stats['n_states_median']:.0f} states"
+          )
 
       # The levels held out this round are trained on from now on. A GA
       # whose runs all returned nothing leaves the next round no levels.
@@ -904,6 +961,33 @@ def ga_size_targets(
   strata_rng = np.random.default_rng(derive_seed(seed, "ga_targets"))
   order = sorted(range(len(shapes)), key=lambda i: shapes[i])
   return [shapes[strata_rng.choice(s)] for s in np.array_split(order, n_runs)]
+
+
+def draw_real_levels(
+  undrawn: list[mummymaze_rust.Level],
+  n: int,
+  seed: int,
+  round_idx: int | None,
+) -> tuple[list[mummymaze_rust.Level], list[mummymaze_rust.Level]]:
+  """(`n` of `undrawn`, drawn uniformly without replacement, the rest).
+
+  The generator is seeded by `seed` and `round_idx` (None for the levels
+  before round 0), so a run's draws repeat with its seed, and each round's
+  is its own. Raises when fewer than `n` are left.
+  """
+  if len(undrawn) < n:
+    raise ValueError(
+      f"{len(undrawn)} real training levels left undrawn, fewer than the {n} "
+      "a round draws: the run has used up the training set"
+    )
+  index = -1 if round_idx is None else round_idx
+  rng = np.random.default_rng(derive_seed(seed, "real_levels", index))
+  picks = rng.choice(len(undrawn), size=n, replace=False).tolist()
+  taken = set(picks)
+  return (
+    [undrawn[i] for i in picks],
+    [lev for i, lev in enumerate(undrawn) if i not in taken],
+  )
 
 
 def epoch_train_mask(

@@ -14,6 +14,7 @@ import pytest
 from src.train.augment import augment_dataset, dihedral_variants
 from src.train.curriculum_loop import (
   curriculum_loop,
+  draw_real_levels,
   epoch_train_mask,
   ga_size_targets,
   level_distance,
@@ -21,7 +22,7 @@ from src.train.curriculum_loop import (
   novelty_penalty,
   pick_returns,
 )
-from src.train.dataset import load_bc_dataset, real_levels
+from src.train.dataset import BCDataset, load_bc_dataset, real_levels, solvable
 from src.train.ga import Individual, run_multi_ga
 from src.train.lambda_weights import LevelLambdas, uniform_where_unsolved
 
@@ -825,3 +826,129 @@ def test_unsolved_levels_get_uniform_lambda() -> None:
   assert n_unsolved == 3
   np.testing.assert_array_equal(repaired[:3], [1.0, 0.5, 2.0])
   np.testing.assert_array_equal(repaired[3:], np.ones(7))
+
+
+@pytest.fixture(scope="module")
+def warm_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
+  """A checkpoint the loop wrote, to start a run from: one epoch on random
+  levels, with no GA."""
+  path = tmp_path_factory.mktemp("warm")
+  one_epoch = TINY | {"n_rounds": 1, "max_epochs_per_round": 1}
+  curriculum_loop(Path("mazes"), checkpoint_dir=path, **one_epoch)
+  return path / "epoch001"
+
+
+@pytest.fixture(scope="module")
+def real_train_levels() -> list[mummymaze_rust.Level]:
+  """The solvable real gs=6 training levels, in the loop's order."""
+  datasets, sources = load_bc_dataset(Path("mazes"))
+  train = real_levels(sources[6], datasets[6].bank.train_indices, Path("mazes"))
+  return solvable(train)
+
+
+def test_real_level_draws(real_train_levels: list[mummymaze_rust.Level]) -> None:
+  """Each draw is uniform without replacement over what is left, so a run
+  never draws a level twice; a seed draws the same levels again, another
+  seed others; and a run that has used up the levels raises."""
+  assert len(real_train_levels) == 1520  # the set the GA's targets come from
+
+  def run(seed: int) -> list[list[str]]:
+    undrawn, draws = real_train_levels, []
+    for round_idx in (None, 0, 1, 2):
+      drawn, undrawn = draw_real_levels(undrawn, 64, seed, round_idx)
+      assert len(drawn) == 64 and len(undrawn) == 1520 - 64 * len(draws) - 64
+      draws.append([lev.to_json() for lev in drawn])
+    return draws
+
+  first = run(0)
+  flat = [lev for draw in first for lev in draw]
+  assert len(set(flat)) == len(flat) == 4 * 64
+  assert set(flat) <= {lev.to_json() for lev in real_train_levels}
+  assert run(0) == first
+  # Two draws of 64 of 1,520 share about 3 levels by chance.
+  assert len(set(first[0]) & set(run(1)[0])) < 16
+  with pytest.raises(ValueError, match="used up"):
+    draw_real_levels(real_train_levels[:5], 6, 0, 3)
+
+
+def test_real_levels_in_place_of_the_ga(
+  tmp_path: Path,
+  monkeypatch: pytest.MonkeyPatch,
+  warm_checkpoint: Path,
+  real_train_levels: list[mummymaze_rust.Level],
+) -> None:
+  """With `level_source="real"` no GA runs. Before round 0 and after each
+  round but the last the loop draws `n_ga_runs` real training levels, the
+  draws of `draw_real_levels` for the run's seed, and treats them as GA
+  levels: a quarter held out, the rest and the earlier held-out ones in the
+  pool with their variants, saved with their place in the draw."""
+  import src.train.curriculum_loop as loop
+
+  def no_ga(*args: object, **kwargs: object) -> object:
+    raise AssertionError("a GA ran")
+
+  monkeypatch.setattr(loop, "run_multi_ga", no_ga)
+  events = _run(
+    tmp_path,
+    overrides={
+      "level_source": "real",
+      "checkpoint": warm_checkpoint,
+      "n_rounds": 3,
+      "max_epochs_per_round": 1,
+    },
+  )
+  types = [e["type"] for e in events]
+  assert "ga_generation" not in types
+  assert all(e["phase"] != "ga" for e in events if e["type"] == "phase")
+  assert events[-1] == {"type": "done", "stopped": False, "rounds_completed": 3}
+
+  # The draws, in order: before round 0, after round 0, after round 1
+  undrawn, expected = real_train_levels, []
+  for round_idx in (None, 0, 1):
+    drawn, undrawn = draw_real_levels(undrawn, 3, 0, round_idx)
+    expected.append([lev.to_json() for lev in drawn])
+  init = next(e for e in events if e["type"] == "initial_levels")
+  assert init["source"] == "real"
+  assert init["levels"] == expected[0]
+  ends = [e for e in events if e["type"] == "round_end"]
+  assert [e["levels"] for e in ends] == [expected[1], expected[2], []]
+  assert [e["n_runs_returned"] for e in ends] == [3, 3, None]
+  assert all(e["ga_stats"] is None for e in ends)
+  assert all(e["return_distance_median"] is None for e in ends)
+  assert all("ga" not in e["timings"] for e in ends)
+
+  # Saved as GA levels are, with the place in the draw as the run and no target
+  for name, levels in [
+    ("round_initial", expected[0]),
+    ("round_000", expected[1]),
+    ("round_001", expected[2]),
+  ]:
+    saved = _saved_levels(tmp_path / "levels" / f"{name}.jsonl")
+    assert saved == [(lev, {"ga_run": i}) for i, lev in enumerate(levels)]
+  assert not (tmp_path / "ga_targets.json").exists()
+  config = json.loads((tmp_path / "curriculum_config.json").read_text())
+  assert config["level_source"] == "real"
+
+  # The GA arm's arithmetic for three levels a round: one held out, joining
+  # the pool when the round ends.
+  starts = [e for e in events if e["type"] == "round_start"]
+  assert [(s["n_round_levels"], s["n_holdout"]) for s in starts] == [(3, 1)] * 3
+  real = load_bc_dataset(Path("mazes"))[0][6]
+  rows = {lev: _pool_rows(real, lev) for draw in expected for lev in draw}
+  pool = [s["n_total_states"] for s in starts]
+  assert pool[0] in {sum(rows[x] for x in expected[0]) - rows[h] for h in expected[0]}
+  assert pool[1] in {
+    sum(rows[x] for x in expected[0] + expected[1]) - rows[h] for h in expected[1]
+  }
+  # Every epoch's sizes are reported, replay on top of the drawn levels' states.
+  for ev in (e for e in events if e["type"] == "eval"):
+    assert ev["n_epoch_ga_states"] == ev["n_total_states"] > 0
+    assert ev["n_epoch_real_states"] == ev["n_epoch_ga_states"]
+    assert ev["n_epoch_states"] == 2 * ev["n_epoch_ga_states"]
+
+
+def _pool_rows(real: BCDataset, level_json: str) -> int:
+  """The rows a level and its dihedral variants add to the pool."""
+  level = mummymaze_rust.Level.from_json(level_json)
+  levels = [level, *dihedral_variants(level)]
+  return augment_dataset({6: real}, levels)[6].n_states - real.n_states
