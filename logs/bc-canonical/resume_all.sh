@@ -2,13 +2,16 @@
 # all-s0, stopped by hand after epoch 27 of 50 (2026-12-08 16:32, the GPU's
 # memory was needed), resumed from that checkpoint for the 23 epochs left.
 # The schedule is built for the whole 50 epochs, and the optimizer state in
-# the checkpoint puts it at step 252,558 of it. JAX is held to 73% of the
-# GPU, about 23.8 GB, reserved at the start; uncapped the run grew to 30 GB.
+# the checkpoint puts it at step 252,558 of it. JAX's pool is held to 62% of
+# the GPU, about 20.2 GB, reserved at the start, and the process holds about
+# 3.5 GB more outside the pool, so about 24 GB in all. At 73% the process
+# held 27.4 GB (a first resume, stopped after one epoch); uncapped it grew to
+# 30 GB.
 # Checkpoints epoch028 to epoch050 go to all-s0-resume, not into the directory
 # the run starts from.
 set -u
 cd "$(dirname "$0")/../.."
-export XLA_PYTHON_CLIENT_MEM_FRACTION=0.73
+export XLA_PYTHON_CLIENT_MEM_FRACTION=0.62
 name=all-s0-resume
 echo "$(date -Is) start $name (commit $(git rev-parse --short HEAD))" >> logs/bc-canonical/batch.log
 uv run python -m src.train config/bc_default.py --arch=resnet-attn "--hparams={'attn_res': True, 'width': 4}" \
