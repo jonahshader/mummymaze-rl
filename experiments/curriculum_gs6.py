@@ -69,6 +69,14 @@ def main() -> None:
     "round, instead of restarting from random levels",
   )
   parser.add_argument(
+    "--ga-novelty-weight",
+    type=float,
+    default=0.0,
+    help="Fitness penalty, inside a GA run, of a copy of a level the run "
+    "returned before, falling linearly to 0 at --ga-min-return-distance. "
+    "In decades, as the fitness's other terms. 0 for none",
+  )
+  parser.add_argument(
     "--holdout-frac",
     type=float,
     default=0.25,
@@ -136,6 +144,7 @@ def main() -> None:
     ga_carry_over=not args.no_ga_carry_over,
     ga_min_return_distance=args.ga_min_return_distance,
     ga_restart_empty_runs=not args.no_ga_restart_empty_runs,
+    ga_novelty_weight=args.ga_novelty_weight,
     holdout_frac=args.holdout_frac,
     real_replay_ratio=args.real_replay_ratio,
     epoch_ga_states=args.epoch_ga_states,

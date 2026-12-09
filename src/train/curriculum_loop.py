@@ -110,6 +110,7 @@ def curriculum_loop(
   ga_carry_over: bool = True,
   ga_min_return_distance: int = 8,
   ga_restart_empty_runs: bool = True,
+  ga_novelty_weight: float = 0.0,
   holdout_frac: float = 0.25,
   real_replay_ratio: float = 1.0,
   epoch_ga_states: int | None = 100_000,
@@ -163,6 +164,21 @@ def curriculum_loop(
     ga_restart_empty_runs  A run that returns nothing drops its population.
       False keeps it: the run carries it into the next round and tries
       again, as a run that returned a level does.
+    ga_novelty_weight  With `ga_carry_over` and `ga_min_return_distance`,
+      a level's fitness inside a GA run is lowered by `novelty_penalty`:
+      the weight times max(0, 1 - d / ga_min_return_distance), d its
+      `level_distance` from the nearest level its run returned before, and
+      nothing for a run that has returned none. It pushes a population away
+      from its run's earlier levels while it evolves; which level a run
+      returns is still decided by `pick_returns`, over the penalized
+      fitness. The fitness's other terms are in decades: |log10 policy win
+      prob - target_log_wp|, plus `ga_structure_weight` times the
+      |log10| ratios of solution length and of state count to the run's
+      target. A weight of 0.3 makes a copy of an earlier level cost as much
+      as a win prob a factor of 2 off target (0.25 or 1.0 for a 0.5
+      target) or, at structure weight 1, a level half or twice its
+      target's length; 1 as much as a factor of 10. 0 adds nothing, as
+      before.
     holdout_frac  Share of each round's levels kept out of training until
       the next round; the threshold is checked on them. 0 checks it on the
       levels just trained on.
@@ -217,6 +233,7 @@ def curriculum_loop(
     "ga_carry_over": ga_carry_over,
     "ga_min_return_distance": ga_min_return_distance,
     "ga_restart_empty_runs": ga_restart_empty_runs,
+    "ga_novelty_weight": ga_novelty_weight,
     "holdout_frac": holdout_frac,
     "real_replay_ratio": real_replay_ratio,
     "epoch_ga_states": epoch_ga_states,
@@ -413,6 +430,17 @@ def curriculum_loop(
           )
           + "\n"
         )
+
+    def run_novelty_penalty(run: int, levels: list[mummymaze_rust.Level]) -> np.ndarray:
+      """The novelty penalty of a run's levels against what it returned so far."""
+      return novelty_penalty(
+        np.stack([level_vector(lev) for lev in levels]),
+        returned[run],
+        ga_min_return_distance,
+        ga_novelty_weight,
+      )
+
+    fitness_penalty = run_novelty_penalty if ga_novelty_weight > 0 else None
     carried: list[list[mummymaze_rust.Level]] | None = None
     # The fingerprints of every level returned so far, and each run's
     # returned levels as `level_vector`s
@@ -444,6 +472,7 @@ def curriculum_loop(
         fitness_expr=fitness_expr,
         per_run_fitness_exprs=run_exprs,
         per_run_seeds=carried,
+        per_run_fitness_penalty=fitness_penalty,
         seed=ga_seed,
         on_generation=on_generation,
         stop_flag=stop_flag,
@@ -795,6 +824,22 @@ def level_distance(a: mummymaze_rust.Level, b: mummymaze_rust.Level) -> int:
   size differ (`level_vector`): 0 for the same level, 1 for one wall added or
   removed or one entity moved."""
   return int((level_vector(a) != level_vector(b)).sum())
+
+
+def novelty_penalty(
+  vectors: np.ndarray,
+  earlier: list[np.ndarray],
+  min_distance: int,
+  weight: float,
+) -> np.ndarray:
+  """`weight * max(0, 1 - d / min_distance)` for each row of `vectors`
+  (`level_vector`s), d its distance from the nearest of `earlier`: `weight`
+  for a copy of an earlier level, falling linearly to 0 at `min_distance`.
+  All 0 when `earlier` is empty or `min_distance` is 0."""
+  if not earlier or min_distance <= 0:
+    return np.zeros(len(vectors))
+  nearest = (vectors[:, None, :] != np.stack(earlier)[None, :, :]).sum(axis=2).min(1)
+  return weight * np.maximum(0.0, 1.0 - nearest / min_distance)
 
 
 def pick_returns(

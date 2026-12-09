@@ -18,10 +18,11 @@ from src.train.curriculum_loop import (
   ga_size_targets,
   level_distance,
   level_vector,
+  novelty_penalty,
   pick_returns,
 )
 from src.train.dataset import load_bc_dataset, real_levels
-from src.train.ga import Individual
+from src.train.ga import Individual, run_multi_ga
 from src.train.lambda_weights import LevelLambdas, uniform_where_unsolved
 
 TINY = dict(
@@ -562,6 +563,111 @@ def test_empty_runs_restart_or_keep_their_population(
     assert calls[2][0] == round_1_populations
   config = json.loads((tmp_path / "curriculum_config.json").read_text())
   assert config["ga_restart_empty_runs"] is restart
+
+
+def test_novelty_penalty() -> None:
+  """`weight` for a copy of the nearest earlier level, falling linearly to 0
+  at the minimum distance and staying 0 beyond it; 0 for a run that has
+  returned nothing, or with no minimum."""
+  base, other = mummymaze_rust.generate_random_solvable(2, grid_size=6, seed=7)
+  levels = [base] + [_edit(base, h_wall=7 + i) for i in range(5)]
+  # Edits that toggle 0, 1, 2, ... wall segments: distance i from `base`
+  for i in range(2, 6):
+    levels[i] = _edit(levels[i - 1], h_wall=7 + i)
+  vectors = np.stack([level_vector(lev) for lev in levels])
+  assert [level_distance(base, lev) for lev in levels] == [0, 1, 2, 3, 4, 5]
+  earlier = [level_vector(other), level_vector(base)]
+
+  got = novelty_penalty(vectors, earlier, 4, 0.6)
+  np.testing.assert_allclose(got, [0.6, 0.45, 0.3, 0.15, 0.0, 0.0])
+  assert (novelty_penalty(vectors, [], 4, 0.6) == 0).all()
+  assert (novelty_penalty(vectors, earlier, 0, 0.6) == 0).all()
+  assert novelty_penalty(vectors, earlier, 4, 0.6).shape == (6,)
+
+
+def _structure_ga(
+  penalty: object = None,
+) -> list[list[tuple[int, float]]]:
+  """A small multi-GA scored on solution length alone (no model), as each
+  run's final population of (fingerprint, fitness)."""
+  result = run_multi_ga(
+    2,
+    mummymaze_rust.generate_random_solvable(16, grid_size=6, seed=3),
+    model=None,
+    grid_size=6,
+    pop_size=8,
+    generations=3,
+    fitness_expr="-abs(log(bfs_moves / 10))",
+    seed=5,
+    per_run_fitness_penalty=penalty,  # type: ignore[arg-type]
+  )
+  return [[(i.level.fingerprint(), i.fitness) for i in p] for p in result.populations]
+
+
+def test_fitness_penalty_in_the_ga() -> None:
+  """A penalty of 0 everywhere selects exactly what no penalty does; a
+  penalty on one run lowers every fitness of that run's levels by it, and is
+  asked of each run's newly scored levels."""
+  plain = _structure_ga()
+  assert _structure_ga(lambda run, levels: np.zeros(len(levels))) == plain
+
+  asked: list[tuple[int, int]] = []
+
+  def penalty(run: int, levels: list[mummymaze_rust.Level]) -> np.ndarray:
+    asked.append((run, len(levels)))
+    return np.full(len(levels), 5.0 if run == 0 else 0.0)
+
+  penalized = _structure_ga(penalty)
+  # The fitness is at most 0 unpenalized, so run 0's is at most -5.
+  assert all(f <= -5.0 for _, f in penalized[0])
+  assert all(f > -5.0 for _, f in penalized[1])
+  # Seeded population, then 3 generations of offspring, for both runs
+  assert sorted({run for run, _ in asked}) == [0, 1]
+  assert len(asked) == 2 * 4
+
+
+@pytest.mark.parametrize("weight", [0.0, 0.5])
+def test_novelty_weight_in_the_loop(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch, weight: float
+) -> None:
+  """Off, the GA gets no penalty, as before; on, it gets one from round 1,
+  when its runs have returned levels, and the run completes with well-formed
+  `round_end` events."""
+  import src.train.curriculum_loop as loop
+
+  penalties: list[list[float]] = []
+  real_run_multi_ga = loop.run_multi_ga
+
+  def spy(*args: object, **kwargs: object) -> object:
+    fn = kwargs["per_run_fitness_penalty"]
+    if fn is None:
+      penalties.append([])
+    else:
+      seeds = mummymaze_rust.generate_random_solvable(4, grid_size=6, seed=1)
+      penalties.append([float(x) for r in range(3) for x in fn(r, seeds)])  # type: ignore[operator]
+    return real_run_multi_ga(*args, **kwargs)  # type: ignore[arg-type]
+
+  monkeypatch.setattr(loop, "run_multi_ga", spy)
+  events = _run(
+    tmp_path,
+    overrides={"n_rounds": 3, "max_epochs_per_round": 1, "ga_novelty_weight": weight},
+  )
+  ends = [e for e in events if e["type"] == "round_end"]
+  assert [e["round"] for e in ends] == [0, 1, 2]
+  for e in ends[:2]:
+    assert e["n_runs_returned"] == len(e["levels"]) >= 1
+    assert e["ga_stats"] is not None
+  assert events[-1] == {"type": "done", "stopped": False, "rounds_completed": 3}
+  assert len(penalties) == 2
+  if weight == 0:
+    assert penalties == [[], []]
+  else:
+    # Round 0: nothing returned yet. Round 1: random levels lie far from
+    # the earlier levels, so in [0, weight] and mostly 0.
+    assert penalties[0] == [0.0] * 12
+    assert all(0.0 <= x <= weight for x in penalties[1])
+  config = json.loads((tmp_path / "curriculum_config.json").read_text())
+  assert config["ga_novelty_weight"] == weight
 
 
 def test_lambda_weighting_run(tmp_path: Path) -> None:

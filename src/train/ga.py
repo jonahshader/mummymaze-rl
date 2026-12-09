@@ -671,6 +671,8 @@ def run_multi_ga(
   fitness_expr: str = "-log_policy_win_prob",
   per_run_fitness_exprs: list[str] | None = None,
   per_run_seeds: list[list[mummymaze_rust.Level]] | None = None,
+  per_run_fitness_penalty: Callable[[int, list[mummymaze_rust.Level]], np.ndarray]
+  | None = None,
   seed: int = 42,
   batch_size: int = 4096,
   elite_frac: float = 0.1,
@@ -698,6 +700,10 @@ def run_multi_ga(
   level. `per_run_seeds` starts each run from its own levels, such as the
   population a previous call returned; `seed_levels` are then dealt out on
   top of them, and each run keeps its best `pop_size`.
+  `per_run_fitness_penalty(run, levels)` gives one penalty per level of a
+  run's newly scored levels, subtracted from their fitness: the caller can
+  then score a level against what it knows of the run, such as the levels
+  the run returned before, without this function knowing of it.
 
   Every level it makes is `flip=False`: a `flip=True` seed is taken as its
   transpose, as in `run_ga`.
@@ -711,6 +717,16 @@ def run_multi_ga(
     if per_run_fitness_exprs is not None:
       return per_run_fitness_exprs[run_idx]
     return fitness_expr
+
+  def penalize(per_run: list[list[Individual]]) -> None:
+    """Subtract `per_run_fitness_penalty` from each run's newly scored levels."""
+    if per_run_fitness_penalty is None:
+      return
+    for ri, inds in enumerate(per_run):
+      if inds:
+        penalties = per_run_fitness_penalty(ri, [ind.level for ind in inds])
+        for ind, penalty in zip(inds, penalties, strict=True):
+          ind.fitness -= float(penalty)
 
   import bisect
 
@@ -785,6 +801,7 @@ def run_multi_ga(
       )
       for (ri, li), lwp in zip(init_map, log_pwps):
         _recompute_fitness(runs[ri].population[li], lwp, run_expr(ri))
+  penalize([run.population for run in runs])
 
   # Sort, truncate, set best_ever
   for run in runs:
@@ -864,6 +881,7 @@ def run_multi_ga(
       )
       for (ri, li), lwp in zip(solvable_map, log_pwps):
         _recompute_fitness(per_run_new[ri][li], lwp, run_expr(ri))
+    penalize(per_run_new)
 
     # Phase 5: Per-run merge and selection
     total_solvable = len(all_solvable)
